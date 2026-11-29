@@ -2008,10 +2008,14 @@ router3.post(
   validateRequest({ body: createDepartmentSchema }),
   departmentControllers.createDepartment
 );
-router3.get("/", auth(Role.ADMIN, Role.MANAGER), departmentControllers.getAllDepartments);
+router3.get(
+  "/",
+  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN, Role.STAFF),
+  departmentControllers.getAllDepartments
+);
 router3.get(
   "/:id",
-  auth(Role.ADMIN, Role.MANAGER),
+  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN, Role.STAFF),
   validateRequest({ params: departmentIdParamsSchema }),
   departmentControllers.getDepartmentById
 );
@@ -5810,6 +5814,17 @@ var reviewAssignmentCompletionService = async (id, payload, user) => {
     },
     include: assignmentInclude
   });
+  if (payload.status === AssignmentStatus.COMPLETED) {
+    await prisma.workRequest.updateMany({
+      where: {
+        id: result.requestId,
+        status: WorkStatus.ADVANCE_PAID
+      },
+      data: {
+        status: WorkStatus.COMPLETED
+      }
+    });
+  }
   return projectAssignmentContacts(result, user);
 };
 var assignmentServices = {
