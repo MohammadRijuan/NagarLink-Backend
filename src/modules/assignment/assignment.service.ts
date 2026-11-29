@@ -4,6 +4,7 @@ import {
   AssignmentStatus,
   PaymentStatus,
   Role,
+  WorkStatus,
 } from "../../../generated/prisma/enums";
 
 import { prisma } from "../../lib/prisma";
@@ -218,6 +219,18 @@ const reviewAssignmentCompletionService = async (
     },
     include: assignmentInclude,
   });
+
+  if (payload.status === AssignmentStatus.COMPLETED) {
+    await prisma.workRequest.updateMany({
+      where: {
+        id: result.requestId,
+        status: WorkStatus.ADVANCE_PAID,
+      },
+      data: {
+        status: WorkStatus.COMPLETED,
+      },
+    });
+  }
 
   return projectAssignmentContacts(result, user);
 };

@@ -18,11 +18,15 @@ router.post(
   departmentControllers.createDepartment,
 );
 
-router.get("/", auth(Role.ADMIN, Role.MANAGER), departmentControllers.getAllDepartments);
+router.get(
+  "/",
+  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN, Role.STAFF),
+  departmentControllers.getAllDepartments,
+);
 
 router.get(
   "/:id",
-  auth(Role.ADMIN, Role.MANAGER),
+  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN, Role.STAFF),
   validateRequest({ params: departmentIdParamsSchema }),
   departmentControllers.getDepartmentById,
 );

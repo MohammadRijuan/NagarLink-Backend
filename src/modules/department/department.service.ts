@@ -28,6 +28,7 @@ const createDepartmentService = async (payload: ICreateDepartment) => {
 
   return department;
 };
+
 const getAllDepartmentService = async () => {
   const Departments = await prisma.department.findMany({
     include:{
