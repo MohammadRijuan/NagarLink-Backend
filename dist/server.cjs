@@ -1095,7 +1095,7 @@ var import_http_status4 = __toESM(require("http-status"));
 var authCookieOptions = () => ({
   httpOnly: true,
   secure: config_default.node_env === "production",
-  sameSite: "none",
+  sameSite: config_default.node_env === "production" ? "none" : "lax",
   path: "/"
 });
 var registerUser = catchAsync(async (req, res) => {
@@ -1139,8 +1139,8 @@ var loginUser = catchAsync(async (req, res) => {
   const { accessToken, refreshToken: refreshToken2 } = result;
   res.cookie("accessToken", accessToken, {
     ...authCookieOptions(),
-    maxAge: 1e4 * 60 * 60 * 24
-    //24 hour or 1day
+    maxAge: 1e3 * 60 * 60 * 24
+    // 24 hours
   });
   res.cookie("refreshToken", refreshToken2, {
     ...authCookieOptions(),
@@ -6464,14 +6464,14 @@ app.use("/api/v1/payments", paymentRoutes);
 app.use("/api/v1/assignments", assignmentRoutes);
 app.use("/api/v1/work-attachments", workAttachmentRoutes);
 app.use("/api/v1/feedback", feedbackRoutes);
-app.use("/", (req, res) => {
+app.get("/", (_req, res) => {
   res.json({
     success: true,
     message: "NagarLink Server is now live"
   });
 });
-app.use(globalHandleError);
 app.use(NotFound);
+app.use(globalHandleError);
 var app_default = app;
 
 // src/utils/seed.ts
@@ -6614,13 +6614,13 @@ var seedStaff = async () => {
 var port = config_default.port;
 var main = async () => {
   try {
-    prisma.$connect();
+    await prisma.$connect();
     console.log("Database connected successfully");
     await redisClient.connect();
     console.log("redis connected successfully");
-    seedAdmin();
-    seedManager();
-    seedStaff();
+    await seedAdmin();
+    await seedManager();
+    await seedStaff();
     app_default.listen(port, () => {
       console.log(`NagarLink app is running on port : ${port}`);
     });

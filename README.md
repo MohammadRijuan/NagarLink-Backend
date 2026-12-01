@@ -138,7 +138,7 @@ Services contain business logic, controllers handle HTTP request/response, route
 ## API
 API prefix: `/api/v1`
 
-Specific endpoints are defined by the registered module routes in the current source code.
+The complete endpoint specification is maintained in [api_design.md](./api_design.md). A machine-readable description is available in [docs/openapi.json](./docs/openapi.json), and examples are in [NagarLink.postman_collection.json](./NagarLink.postman_collection.json).
 
 ## Local Setup
 

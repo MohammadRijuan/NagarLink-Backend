@@ -10,7 +10,7 @@ import config from "../../config";
 const authCookieOptions = () => ({
   httpOnly: true,
   secure: config.node_env === "production",
-  sameSite: "none" as const,
+  sameSite: config.node_env === "production" ? ("none" as const) : ("lax" as const),
   path: "/",
 });
 
@@ -63,7 +63,7 @@ const loginUser = catchAsync(async (req: Request, res: Response) => {
 
   res.cookie("accessToken", accessToken, {
     ...authCookieOptions(),
-    maxAge: 10000 * 60 * 60 * 24, //24 hour or 1day
+    maxAge: 1000 * 60 * 60 * 24, // 24 hours
   });
 
   res.cookie("refreshToken", refreshToken, {

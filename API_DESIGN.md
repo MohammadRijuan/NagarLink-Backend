@@ -1,9 +1,7 @@
 # NagarLink API Design & Documentation
 
 This document describes the HTTP API currently defined by the Express route
-modules. It is based on the source under `src/modules` and `src/app.ts`; the
-route-wiring notes at the end identify endpoints that are declared but are not
-currently reachable as intended.
+modules. It is based on the source under `src/modules` and `src/app.ts`.
 
 ## 1. Base URL and request conventions
 
@@ -64,8 +62,8 @@ those alternative paths are **not implemented**.
 
 - [OpenAPI 3.0 specification](./docs/openapi.json) — import into Swagger Editor,
   Swagger UI, or Postman to browse and exercise the API.
-- [Postman collection](./docs/postman/NagarLink.postman_collection.json) — core
-  authentication, request, quotation, and payment workflow.
+- [Postman collection](./NagarLink.postman_collection.json) — authentication,
+  administration, workflow, payment, assignment, attachment, and feedback examples.
 - [Local Postman environment](./docs/postman/NagarLink.local.postman_environment.json)
   — variable placeholders for a local instance; fill tokens and resource IDs
   after creating the corresponding records.
@@ -175,6 +173,7 @@ listed, it does not require a JSON body.
 | `POST` | `/auth/forgot-password` | Public | `email`. Sends a password-reset OTP. |
 | `POST` | `/auth/reset-password` | Public | `email`, six-digit `otp`, `newPassword`. |
 | `POST` | `/auth/google` | Public | `idToken`. The backend verifies the Google ID token against `GOOGLE_CLIENT_ID` before signing in or registering a citizen. |
+| `POST` | `/auth/logout` | Public | Expires the access and refresh authentication cookies. |
 
 Password length is 8–128 characters for registration and reset. Email input is
 trimmed, lowercased, and validated.
@@ -314,9 +313,9 @@ There is currently no retry-payment route registered in `payment.route.ts`.
 | `PATCH` | `/assignments/:id/submit-completion` | `STAFF` | No body schema; assigned staff submits completion for review. The service requires at least one attachment. |
 | `PATCH` | `/assignments/:id/review` | `MANAGER`, `ADMIN` | `status`: `COMPLETED` to approve or `ONGOING` to request corrections. |
 
-### Work attachments — `/work-attachments` (wiring issue)
+### Work attachments — `/work-attachments`
 
-The route module declares the following intended operations:
+The route module declares the following operations:
 
 | Method | Declared path | Access | Request body / result |
 |---|---|---|---|
@@ -325,12 +324,7 @@ The route module declares the following intended operations:
 | `GET` | `/work-attachments/:id` | `CITIZEN`, `STAFF`, `MANAGER`, `ADMIN` | Get an attachment by UUID. |
 | `DELETE` | `/work-attachments/:id` | `STAFF`, `MANAGER`, `ADMIN` | Delete an attachment, subject to assignment/business rules. |
 
-**These are not currently exposed as intended.** In `src/app.ts`,
-`/api/v1/work-attachments` is mounted to `assignmentRoutes` instead of
-`workAttachmentRoutes`. Requests under this prefix therefore invoke assignment
-handlers, not the attachment operations above.
-
-### Feedback — `/feedback` (not mounted)
+### Feedback — `/feedback`
 
 The feedback route module declares:
 
@@ -341,9 +335,8 @@ The feedback route module declares:
 | `GET` | `/feedback/staff/:staffId` | `STAFF`, `MANAGER`, `ADMIN` | Get feedback for a staff member. |
 | `GET` | `/feedback` | `MANAGER`, `ADMIN` | List all feedback. |
 
-**These routes are not currently exposed.** `feedbackRoutes` is not mounted in
-`src/app.ts`. The service additionally requires the assignment to be completed
-and limits each assignment to one feedback record.
+The service requires the assignment to be completed and limits each assignment
+to one feedback record.
 
 ## 5. List query parameters
 
@@ -412,20 +405,9 @@ assignment.
    `PATCH /assignments/:id/submit-completion`.
 8. A manager/admin approves or requests corrections with
    `PATCH /assignments/:id/review`.
-9. After feedback routes are mounted, the citizen can submit feedback for the
-   completed assignment.
+9. The citizen submits feedback for the completed assignment.
 
-## 8. Current route-wiring caveats
+## 8. Current implementation notes
 
-- `feedbackRoutes` is not mounted in `src/app.ts`.
-- `/api/v1/work-attachments` currently mounts `assignmentRoutes`, not
-  `workAttachmentRoutes`.
-- The root handler in `src/app.ts` is mounted at `/` before the not-found
-  middleware. As written, it can respond to unmatched paths as well as `/`;
-  clients should use the documented routes rather than treating every
-  successful root response as proof that a path exists.
-- `POST /auth/google` has a route and validation schema but its controller is
-  currently an empty stub.
+- `POST /auth/google` verifies the Google ID token and creates or links a citizen account.
 - A retry-payment endpoint is not registered in the current payment router.
-
-These are source-code observations, not additional endpoints.

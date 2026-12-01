@@ -3,7 +3,7 @@
   "info": {
     "title": "NagarLink API",
     "version": "1.0.0",
-    "description": "OpenAPI description of NagarLink's current API. Role requirements are documented in operation descriptions. Paths marked with x-implementation-status are declared in module routes but are not correctly mounted by the current Express app."
+    "description": "OpenAPI description of NagarLink's current API. Role requirements are documented in operation descriptions."
   },
   "servers": [
     {
@@ -170,8 +170,8 @@
     "/auth/google": {
       "post": {
         "tags": ["Authentication"],
-        "summary": "Google login (stub)",
-        "description": "The route and validation exist, but the current controller is an empty stub and does not send a response.",
+        "summary": "Google login",
+        "description": "Verifies a Google ID token and creates or links a citizen account.",
         "requestBody": {
           "required": true,
           "content": {

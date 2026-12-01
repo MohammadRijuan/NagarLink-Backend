@@ -9,15 +9,15 @@ const port = config.port;
 
 const main = async () => {
   try {
-    prisma.$connect();
+    await prisma.$connect();
     console.log("Database connected successfully");
 
     await redisClient.connect();
     console.log("redis connected successfully");
 
-    seedAdmin();
-    seedManager();
-    seedStaff();
+    await seedAdmin();
+    await seedManager();
+    await seedStaff();
 
     app.listen(port, () => {
       console.log(`NagarLink app is running on port : ${port}`);

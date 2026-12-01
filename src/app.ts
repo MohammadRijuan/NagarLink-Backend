@@ -70,15 +70,14 @@ app.use("/api/v1/work-attachments", workAttachmentRoutes);
 
 app.use("/api/v1/feedback", feedbackRoutes);
 
-app.use("/", (req: Request, res: Response) => {
-  // res.send("NagarLink Server working perfectly")
+app.get("/", (_req: Request, res: Response) => {
   res.json({
     success: true,
     message: "NagarLink Server is now live",
   });
 });
 
-app.use(globalHandleError)
-app.use(NotFound)
+app.use(NotFound);
+app.use(globalHandleError);
 
 export default app;

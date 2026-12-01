@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "bd1fce87-cc6c-4c0d-b89b-0e22e1f080d3",
     "name": "NagarLink API - Core Workflow",
-    "description": "Core authentication, work-request, quotation, and payment requests. Import NagarLink.local.postman_environment.json, set the current user's accessToken, and use role-appropriate accounts. Payment callbacks are made by SSLCommerz and should not be simulated as proof of payment.",
+    "description": "Complete NagarLink API examples. Import NagarLink.local.postman_environment.json, set role-appropriate accessToken values, and use server-confirmed SSLCommerz callbacks for payment verification.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -16,7 +16,7 @@
           "name": "Health check",
           "request": {
             "method": "GET",
-            "url": "{{baseUrl}}/"
+            "url": "http://localhost:5000/"
           }
         }
       ]
@@ -100,6 +100,60 @@
               "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }]
             },
             "url": "{{baseUrl}}/auth/me"
+          }
+        }
+        ,
+        {
+          "name": "Google login",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"idToken\": \"{{googleIdToken}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/auth/google"
+          }
+        },
+        {
+          "name": "Forgot password",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/auth/forgot-password"
+          }
+        },
+        {
+          "name": "Reset password",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"otp\": \"{{emailOtp}}\",\n  \"newPassword\": \"{{newPassword}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/auth/reset-password"
+          }
+        },
+        {
+          "name": "Refresh token",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/auth/refresh-token"
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/auth/logout"
           }
         }
       ]
@@ -251,6 +305,203 @@
             },
             "url": "{{baseUrl}}/payments/{{paymentId}}"
           }
+        }
+      ]
+    },
+    {
+      "name": "Users and staff",
+      "item": [
+        {
+          "name": "List users (admin)",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/users?page=1&limit=10" }
+        },
+        {
+          "name": "List staff",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/staff?page=1&limit=10" }
+        },
+        {
+          "name": "Get staff by ID",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/staff/{{staffId}}" }
+        },
+        {
+          "name": "Update user (admin)",
+          "request": {
+            "method": "PATCH",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Updated Name\",\n  \"phone\": \"01700000000\",\n  \"role\": \"STAFF\",\n  \"isActive\": true\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/users/{{userId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Departments and categories",
+      "item": [
+        {
+          "name": "Create department (admin)",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Public Works\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/departments"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const body = pm.response.json();", "if (body.data && body.data.id) pm.environment.set('departmentId', body.data.id);"] } }]
+        },
+        {
+          "name": "List departments",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/departments" }
+        },
+        {
+          "name": "Create category (admin)",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Road Maintenance\",\n  \"departmentId\": \"{{departmentId}}\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/categories"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const body = pm.response.json();", "if (body.data && body.data.id) pm.environment.set('categoryId', body.data.id);"] } }]
+        },
+        {
+          "name": "Assign categories to staff (admin)",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"categoryIds\": [\"{{categoryId}}\"]\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/staff-category/{{staffId}}/categories"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Staff applications",
+      "item": [
+        {
+          "name": "Submit staff application (citizen)",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"experience\": 3,\n  \"experienceDetails\": \"Road and utility maintenance experience\",\n  \"division\": \"Dhaka\",\n  \"district\": \"Dhaka\",\n  \"address\": \"Example address\",\n  \"postalCode\": \"1207\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/staff-application"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const body = pm.response.json();", "if (body.data && body.data.id) pm.environment.set('staffApplicationId', body.data.id);"] } }]
+        },
+        {
+          "name": "Review staff application (admin)",
+          "request": {
+            "method": "PATCH",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"status\": \"APPROVED\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/staff-application/{{staffApplicationId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Staff invitations",
+      "item": [
+        {
+          "name": "Create invitation (manager/admin)",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"requestId\": \"{{workRequestId}}\",\n  \"staffId\": \"{{staffId}}\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/staff-invitation"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const body = pm.response.json();", "if (body.data && body.data.id) pm.environment.set('invitationId', body.data.id);"] } }]
+        },
+        {
+          "name": "Respond to invitation (staff)",
+          "request": {
+            "method": "PATCH",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"status\": \"ACCEPTED\",\n  \"responseNote\": \"Available to work\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/staff-invitation/{{invitationId}}/respond"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Assignments",
+      "item": [
+        {
+          "name": "List assignments",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/assignments" }
+        },
+        {
+          "name": "Get assignment",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/assignments/{{assignmentId}}" }
+        },
+        {
+          "name": "Submit completion (staff)",
+          "request": { "method": "PATCH", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/assignments/{{assignmentId}}/submit-completion" }
+        },
+        {
+          "name": "Approve or return assignment (manager/admin)",
+          "request": {
+            "method": "PATCH",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"status\": \"COMPLETED\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/assignments/{{assignmentId}}/review"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Work attachments",
+      "item": [
+        {
+          "name": "Upload attachment (staff)",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "body": { "mode": "formdata", "formdata": [{ "key": "file", "type": "file", "src": [] }] },
+            "url": "{{baseUrl}}/work-attachments/assignments/{{assignmentId}}"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["const body = pm.response.json();", "if (body.data && body.data.id) pm.environment.set('attachmentId', body.data.id);"] } }]
+        },
+        {
+          "name": "List assignment attachments",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/work-attachments/assignments/{{assignmentId}}" }
+        },
+        {
+          "name": "Delete attachment",
+          "request": { "method": "DELETE", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/work-attachments/{{attachmentId}}" }
+        }
+      ]
+    },
+    {
+      "name": "Feedback",
+      "item": [
+        {
+          "name": "Submit feedback (citizen)",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"assignmentId\": \"{{assignmentId}}\",\n  \"rating\": 5,\n  \"comment\": \"Work completed successfully.\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/feedback"
+          }
+        },
+        {
+          "name": "Get my feedback",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/feedback/my-feedback" }
+        },
+        {
+          "name": "Get staff feedback",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/feedback/staff/{{staffId}}" }
+        },
+        {
+          "name": "List all feedback (manager/admin)",
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/feedback" }
         }
       ]
     }
