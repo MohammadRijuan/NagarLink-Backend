@@ -30,21 +30,15 @@ const createDepartmentService = async (payload: ICreateDepartment) => {
 };
 
 const getAllDepartmentService = async () => {
-  const Departments = await prisma.department.findMany({
-    include:{
-      categories:{
-        select:{
-          id:true,
-          name:true,
-          departmentId:false
-        }
-      }
-      
-    }
-  }
-  );
-
-  return Departments;
+  return prisma.department.findMany({
+    select: {
+      id: true,
+      name: true,
+    },
+    orderBy: {
+      name: "asc",
+    },
+  });
 };
 
 const getDepartmentByIdService = async (departmentId: string) => {

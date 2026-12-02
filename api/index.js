@@ -139,14 +139,28 @@ var parseFrontendOrigins = (frontendUrl, additionalOrigins) => {
 };
 var createCorsMiddleware = (allowedOrigins) => cors({
   origin: (origin, callback) => {
-    callback(null, Boolean(origin && allowedOrigins.includes(origin)));
+    if (!origin || allowedOrigins.includes(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(
+      new AppError(import_http_status.default.FORBIDDEN, "Request origin is not allowed.")
+    );
   },
-  credentials: true
+  credentials: true,
+  methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
+  allowedHeaders: [
+    "Authorization",
+    "Content-Type",
+    "Accept",
+    "Origin",
+    "X-Requested-With"
+  ],
+  optionsSuccessStatus: 204
 });
 var enforceAllowedOrigins = (allowedOrigins) => (req, _res, next) => {
   const origin = req.get("origin");
-  const isMutation = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method);
-  if (isMutation && origin && !allowedOrigins.includes(origin)) {
+  if (origin && !allowedOrigins.includes(origin)) {
     return next(
       new AppError(import_http_status.default.FORBIDDEN, "Request origin is not allowed.")
     );
@@ -1833,20 +1847,15 @@ var createDepartmentService = async (payload) => {
   return department;
 };
 var getAllDepartmentService = async () => {
-  const Departments = await prisma.department.findMany(
-    {
-      include: {
-        categories: {
-          select: {
-            id: true,
-            name: true,
-            departmentId: false
-          }
-        }
-      }
+  return prisma.department.findMany({
+    select: {
+      id: true,
+      name: true
+    },
+    orderBy: {
+      name: "asc"
     }
-  );
-  return Departments;
+  });
 };
 var getDepartmentByIdService = async (departmentId) => {
   const department = await prisma.department.findUnique({
@@ -2010,12 +2019,12 @@ router3.post(
 );
 router3.get(
   "/",
-  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN, Role.STAFF),
+  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN),
   departmentControllers.getAllDepartments
 );
 router3.get(
   "/:id",
-  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN, Role.STAFF),
+  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN),
   validateRequest({ params: departmentIdParamsSchema }),
   departmentControllers.getDepartmentById
 );
@@ -4044,14 +4053,17 @@ var updateWorkRequestStatusService = async (id, payload, user) => {
   return projectWorkRequestContact(result, user);
 };
 var deleteWorkRequestService = async (id, user) => {
-  const workRequest = await prisma.workRequest.findFirst({
-    where: {
-      id,
-      citizenId: user.userId
-    }
+  const workRequest = await prisma.workRequest.findUnique({
+    where: { id }
   });
   if (!workRequest) {
     throw new AppError(import_http_status23.default.NOT_FOUND, "Work request not found");
+  }
+  if (workRequest.citizenId !== user.userId) {
+    throw new AppError(
+      import_http_status23.default.FORBIDDEN,
+      "You are not allowed to delete this work request"
+    );
   }
   if (workRequest.status !== WorkStatus.PENDING) {
     throw new AppError(

@@ -48,9 +48,24 @@ export const createCorsMiddleware = (
 ): RequestHandler =>
   cors({
     origin: (origin, callback) => {
-      callback(null, Boolean(origin && allowedOrigins.includes(origin)));
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(
+        new AppError(httpStatus.FORBIDDEN, "Request origin is not allowed."),
+      );
     },
     credentials: true,
+    methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
+    allowedHeaders: [
+      "Authorization",
+      "Content-Type",
+      "Accept",
+      "Origin",
+      "X-Requested-With",
+    ],
+    optionsSuccessStatus: 204,
   });
 
 export const enforceAllowedOrigins = (
@@ -58,9 +73,8 @@ export const enforceAllowedOrigins = (
 ): RequestHandler =>
   (req: Request, _res: Response, next: NextFunction) => {
     const origin = req.get("origin");
-    const isMutation = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method);
 
-    if (isMutation && origin && !allowedOrigins.includes(origin)) {
+    if (origin && !allowedOrigins.includes(origin)) {
       return next(
         new AppError(httpStatus.FORBIDDEN, "Request origin is not allowed."),
       );

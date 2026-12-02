@@ -168,8 +168,9 @@ REDIS_URL="redis://localhost:6379"
 
 APP_URL="http://localhost:5000"
 FRONTEND_URL="http://localhost:3000"
-# Optional comma-separated additional browser origins for credentialed CORS.
-FRONTEND_ORIGINS=""
+# Comma-separated additional browser origins. Never use "*".
+# Include every deployed frontend origin; FRONTEND_URL is also allowed.
+FRONTEND_ORIGINS="https://your-production-frontend.example"
 
 JWT_ACCESS_SECRET="replace-with-secret"
 JWT_REFRESH_SECRET="replace-with-secret"

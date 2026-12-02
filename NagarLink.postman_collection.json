@@ -202,6 +202,72 @@
             },
             "url": "{{baseUrl}}/work-request?page=1&limit=10"
           }
+        },
+        {
+          "name": "Get work request detail",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }]
+            },
+            "url": "{{baseUrl}}/work-request/{{workRequestId}}"
+          },
+          "response": [
+            {
+              "name": "Successful PENDING deletion",
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"statusCode\": 200,\n  \"message\": \"Work request deleted successfully\",\n  \"data\": { \"id\": \"550e8400-e29b-41d4-a716-446655440000\", \"status\": \"PENDING\", \"department\": { \"id\": \"550e8400-e29b-41d4-a716-446655440002\", \"name\": \"Public Works\" } }\n}"
+            },
+            {
+              "name": "Successful citizen detail",
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"statusCode\": 200,\n  \"message\": \"Single Work request data retrieved successfully\",\n  \"data\": {\n    \"id\": \"550e8400-e29b-41d4-a716-446655440000\",\n    \"title\": \"Repair a damaged road\",\n    \"description\": \"There is a large pothole at the main junction.\",\n    \"division\": \"Dhaka\",\n    \"city\": \"Dhaka\",\n    \"address\": \"Example address\",\n    \"postalCode\": \"1207\",\n    \"phone\": \"01700000000\",\n    \"approvedFee\": null,\n    \"status\": \"PENDING\",\n    \"rejectionReason\": null,\n    \"selectedQuotationId\": null,\n    \"createdAt\": \"2026-12-02T12:00:00.000Z\",\n    \"updatedAt\": \"2026-12-02T12:00:00.000Z\",\n    \"citizen\": { \"id\": \"550e8400-e29b-41d4-a716-446655440001\", \"name\": \"Citizen Name\", \"role\": \"CITIZEN\" },\n    \"department\": { \"id\": \"550e8400-e29b-41d4-a716-446655440002\", \"name\": \"Public Works\" },\n    \"quotations\": [],\n    \"staffInvitations\": [],\n    \"payments\": []\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Delete work request (citizen)",
+          "request": {
+            "method": "DELETE",
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }]
+            },
+            "url": "{{baseUrl}}/work-request/{{workRequestId}}"
+          },
+          "response": [
+            {
+              "name": "Missing request",
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"statusCode\": 404,\n  \"name\": \"Error\",\n  \"message\": \"Work request not found\"\n}"
+            },
+            {
+              "name": "Another citizen's request",
+              "status": "Forbidden",
+              "code": 403,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"statusCode\": 403,\n  \"name\": \"Error\",\n  \"message\": \"You are not allowed to delete this work request\"\n}"
+            },
+            {
+              "name": "Non-PENDING request",
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": false,\n  \"statusCode\": 400,\n  \"name\": \"Error\",\n  \"message\": \"You cannot delete this work request anymore\"\n}"
+            }
+          ]
         }
       ]
     },
@@ -351,7 +417,17 @@
         },
         {
           "name": "List departments",
-          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/departments" }
+          "request": { "method": "GET", "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] }, "url": "{{baseUrl}}/departments" },
+          "response": [
+            {
+              "name": "Authenticated department discovery",
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"statusCode\": 200,\n  \"message\": \"All Department retrieved successfully\",\n  \"data\": [\n    { \"id\": \"550e8400-e29b-41d4-a716-446655440002\", \"name\": \"Public Works\" }\n  ]\n}"
+            }
+          ]
         },
         {
           "name": "Create category (admin)",

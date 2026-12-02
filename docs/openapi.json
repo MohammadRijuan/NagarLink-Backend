@@ -471,9 +471,14 @@
       "get": {
         "tags": ["Work requests"],
         "summary": "Get work request",
-        "description": "Requires CITIZEN, MANAGER, or ADMIN. Ownership rules apply.",
+        "description": "Requires CITIZEN, MANAGER, or ADMIN. A Citizen can retrieve only their own request. The response nests department and citizen, exposes quotations, invitations, and payments, but omits citizenId and departmentId.",
         "security": [{ "bearerAuth": [] }, { "accessTokenCookie": [] }],
-        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+        "responses": {
+          "200": { "$ref": "#/components/responses/WorkRequestDetail" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
       },
       "patch": {
         "tags": ["Work requests"],
@@ -493,9 +498,15 @@
       "delete": {
         "tags": ["Work requests"],
         "summary": "Delete work request",
-        "description": "Requires CITIZEN and ownership.",
+        "description": "Requires CITIZEN and ownership. The existing status rule permits deletion only while status is PENDING; REQUESTED and every later status return 400.",
         "security": [{ "bearerAuth": [] }, { "accessTokenCookie": [] }],
-        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+        "responses": {
+          "200": { "$ref": "#/components/responses/Success" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
       }
     },
     "/work-request/{id}/status": {
@@ -520,9 +531,12 @@
       "get": {
         "tags": ["Departments"],
         "summary": "List departments",
-        "description": "Requires ADMIN or MANAGER.",
+        "description": "Requires CITIZEN, MANAGER, or ADMIN. Authentication is retained. Returns only id and name; no active/inactive field or category data is exposed.",
         "security": [{ "bearerAuth": [] }, { "accessTokenCookie": [] }],
-        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+        "responses": {
+          "200": { "$ref": "#/components/responses/DepartmentList" },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
       },
       "post": {
         "tags": ["Departments"],
@@ -1081,6 +1095,61 @@
           }
         }
       },
+      "Forbidden": {
+        "description": "The authenticated role or resource ownership is not allowed",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "The requested resource does not exist",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
+          }
+        }
+      },
+      "DepartmentList": {
+        "description": "Authenticated department discovery response",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                { "$ref": "#/components/schemas/SuccessEnvelope" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/DepartmentDiscovery" }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "WorkRequestDetail": {
+        "description": "Work-request detail with the backend's actual nested department and citizen fields",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                { "$ref": "#/components/schemas/SuccessEnvelope" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "data": { "$ref": "#/components/schemas/WorkRequestDetail" }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
       "Conflict": {
         "description": "The operation conflicts with current resource state",
         "content": {
@@ -1309,6 +1378,48 @@
         "additionalProperties": false,
         "required": ["name"],
         "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 100 } }
+      },
+      "DepartmentDiscovery": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" }
+        }
+      },
+      "WorkRequestDetail": {
+        "type": "object",
+        "required": ["id", "title", "description", "division", "city", "address", "postalCode", "status", "createdAt", "updatedAt", "citizen", "department", "quotations", "staffInvitations", "payments"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "division": { "type": "string" },
+          "city": { "type": "string" },
+          "address": { "type": "string" },
+          "postalCode": { "type": "string" },
+          "phone": { "type": "string", "description": "Present for the Citizen owner; omitted for Manager/Admin privacy projection." },
+          "approvedFee": { "oneOf": [{ "type": "number" }, { "type": "string" }], "nullable": true },
+          "status": { "type": "string", "enum": ["PENDING", "REQUESTED", "ACCEPTED", "CITIZEN_ACCEPTED", "CITIZEN_DECLINED", "ADVANCE_PAID", "ASSIGNED", "COMPLETED", "REJECTED"] },
+          "rejectionReason": { "type": "string", "nullable": true },
+          "selectedQuotationId": { "type": "string", "format": "uuid", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" },
+          "citizen": {
+            "type": "object",
+            "required": ["id", "name", "role"],
+            "properties": {
+              "id": { "type": "string", "format": "uuid" },
+              "name": { "type": "string" },
+              "role": { "type": "string", "enum": ["ADMIN", "MANAGER", "STAFF", "CITIZEN"] }
+            }
+          },
+          "department": { "$ref": "#/components/schemas/DepartmentDiscovery" },
+          "quotations": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+          "staffInvitations": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+          "payments": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+        }
       },
       "CategoryRequest": {
         "type": "object",

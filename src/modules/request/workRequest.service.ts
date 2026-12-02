@@ -318,15 +318,19 @@ const deleteWorkRequestService = async (
   id: string,
   user: RequestUser
 ) => {
-  const workRequest = await prisma.workRequest.findFirst({
-    where: {
-      id,
-      citizenId: user.userId,
-    },
+  const workRequest = await prisma.workRequest.findUnique({
+    where: { id },
   });
 
   if (!workRequest) {
     throw new AppError(httpStatus.NOT_FOUND, "Work request not found");
+  }
+
+  if (workRequest.citizenId !== user.userId) {
+    throw new AppError(
+      httpStatus.FORBIDDEN,
+      "You are not allowed to delete this work request"
+    );
   }
 
   if (workRequest.status !== WorkStatus.PENDING) {

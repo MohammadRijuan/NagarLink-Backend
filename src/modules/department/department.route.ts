@@ -20,13 +20,13 @@ router.post(
 
 router.get(
   "/",
-  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN, Role.STAFF),
+  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN),
   departmentControllers.getAllDepartments,
 );
 
 router.get(
   "/:id",
-  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN, Role.STAFF),
+  auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN),
   validateRequest({ params: departmentIdParamsSchema }),
   departmentControllers.getDepartmentById,
 );

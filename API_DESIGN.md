@@ -146,6 +146,18 @@ and business-state conflicts may return `400` or `409`. In development, the
 error handler may include additional error and stack details. Production errors
 are sanitized.
 
+### Credentialed CORS
+
+Allowed browser origins come from `FRONTEND_URL` and the comma-separated
+`FRONTEND_ORIGINS` environment variable. Configure the local frontend origin
+(normally `http://localhost:3000`) and the deployed production origin, without
+a path or trailing slash. Disallowed browser origins receive no matching CORS
+headers and are rejected with `403` when an Origin header is present. The server
+never combines `Access-Control-Allow-Origin: *` with credentials. Preflight
+requests support `OPTIONS`; required methods and JSON/authorization headers are
+allowed. Credentialed actual responses include
+`Access-Control-Allow-Credentials: true`.
+
 Payment callbacks are exceptions to the normal JSON response format: success,
 failure, and cancellation callbacks redirect the browser to the configured
 frontend. The IPN endpoint returns plain text.
@@ -239,21 +251,101 @@ registration payload.
 | `GET` | `/work-request/:id` | `CITIZEN`, `MANAGER`, `ADMIN` | Get a request by UUID, subject to ownership/role rules. |
 | `PATCH` | `/work-request/:id` | `CITIZEN` | Any non-empty subset of `title`, `description`, `division`, `city`, `postalCode`, `phone`. |
 | `PATCH` | `/work-request/:id/status` | `MANAGER`, `ADMIN` | `status` and optional `rejectionReason`. |
-| `DELETE` | `/work-request/:id` | `CITIZEN` | Delete a request, subject to ownership/business rules. |
+| `DELETE` | `/work-request/:id` | `CITIZEN` | Delete an owned request only while its status is `PENDING`. |
+
+`GET /work-request/:id` returns the real WorkRequest fields currently stored and
+exposed by Prisma:
+
+```json
+{
+  "success": true,
+  "statusCode": 200,
+  "message": "Single Work request data retrieved successfully",
+  "data": {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "title": "Repair a damaged road",
+    "description": "There is a large pothole at the main junction.",
+    "division": "Dhaka",
+    "city": "Dhaka",
+    "address": "Example address",
+    "postalCode": "1207",
+    "phone": "01700000000",
+    "approvedFee": null,
+    "status": "PENDING",
+    "rejectionReason": null,
+    "selectedQuotationId": null,
+    "createdAt": "2026-12-02T12:00:00.000Z",
+    "updatedAt": "2026-12-02T12:00:00.000Z",
+    "citizen": {
+      "id": "550e8400-e29b-41d4-a716-446655440001",
+      "name": "Citizen Name",
+      "role": "CITIZEN"
+    },
+    "department": {
+      "id": "550e8400-e29b-41d4-a716-446655440002",
+      "name": "Public Works"
+    },
+    "quotations": [],
+    "staffInvitations": [],
+    "payments": []
+  }
+}
+```
+
+The response nests `department` and does not expose `departmentId` or
+`citizenId`. The citizen owner can see `phone`; Manager and Admin responses
+omit `phone`. The endpoint does not expose a category field.
+
+Citizen ownership and visibility are enforced: a Citizen receives `403` when
+accessing another Citizen's request, while an unknown ID receives `404`.
+
+Deletion behavior is:
+
+- Success: `200` with the deleted work request and nested `department`.
+- Missing request: `404` with the standardized error envelope.
+- Request owned by another Citizen: `403`.
+- Request with status other than `PENDING`: `400`.
+
+The existing implementation does not permit `REQUESTED` deletion. Status
+`PENDING` is the only deletable status.
 
 Status values accepted by the status-update schema are:
 `PENDING`, `REQUESTED`, `ACCEPTED`, `CITIZEN_ACCEPTED`, `CITIZEN_DECLINED`,
 `ADVANCE_PAID`, `ASSIGNED`, `COMPLETED`, and `REJECTED`.
+
+These are the actual backend enum values. `PENDING` is the initial status.
+Manager/Admin may call `PATCH /work-request/:id/status`, but the current
+service only allows an update while the request is still `PENDING`; after that,
+it returns `400`. The service accepts any enum value from the status schema
+for that one permitted transition. It does not currently implement a broader
+per-status transition state machine. `REJECTED` requires `rejectionReason`;
+all other supplied statuses clear any existing rejection reason.
 
 ### Departments — `/departments`
 
 | Method | Path | Access | Request body / result |
 |---|---|---|---|
 | `POST` | `/departments` | `ADMIN` | `name` (trimmed, 1–100 characters). |
-| `GET` | `/departments` | `ADMIN`, `MANAGER` | List departments. |
-| `GET` | `/departments/:id` | `ADMIN`, `MANAGER` | Get a department by UUID. |
+| `GET` | `/departments` | `CITIZEN`, `MANAGER`, `ADMIN` | List departments for authenticated discovery. |
+| `GET` | `/departments/:id` | `CITIZEN`, `MANAGER`, `ADMIN` | Get a department by UUID. |
 | `PATCH` | `/departments/:id` | `ADMIN` | `name` (trimmed, 1–100 characters). |
 | `DELETE` | `/departments/:id` | `ADMIN` | Delete a department. |
+
+The department list returns only:
+
+```json
+{
+  "success": true,
+  "statusCode": 200,
+  "message": "All Department retrieved successfully",
+  "data": [
+    { "id": "550e8400-e29b-41d4-a716-446655440000", "name": "Public Works" }
+  ]
+}
+```
+
+The Department model has no active/inactive field; all department records are
+returned and there is no inactive filtering.
 
 ### Categories — `/categories`
 
@@ -355,6 +447,18 @@ work-request, quotation, and staff-invitation list operations. `searchTerm` is
 implemented only by some of those lists; for example, quotation listing does
 not currently apply it. Query parameters are not currently validated by the
 shared Zod middleware, and supported fields can vary by operation.
+
+Work-request list query behavior is:
+
+- `page`: one-based page number, default `1`.
+- `limit`: page size, default `10`.
+- `sortBy`: Prisma work-request field name, default `createdAt`.
+- `sortOrder`: `asc` or `desc`, default `desc`.
+- `searchTerm`: case-insensitive match in `title` or `description`.
+- `status`: exact `WorkStatus` enum value.
+
+Citizens receive only their own work requests. Manager and Admin receive the
+unfiltered work-request collection subject to the pagination parameters.
 
 ## 6. Core request examples
 

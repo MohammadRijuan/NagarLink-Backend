@@ -2,8 +2,10 @@ import assert = require("node:assert/strict");
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import test = require("node:test");
+import type { TestContext } from "node:test";
 import express = require("express");
-import { PaymentStatus, Role } from "../generated/prisma/enums";
+import cookieParser = require("cookie-parser");
+import { PaymentStatus, Role, WorkStatus } from "../generated/prisma/enums";
 import {
   createCorsMiddleware,
   enforceAllowedOrigins,
@@ -17,6 +19,10 @@ import {
   projectStaffInvitationDetail,
   projectWorkRequestContact,
 } from "../src/utils/contactPrivacy";
+import { prisma } from "../src/lib/prisma";
+import { jwtUtils } from "../src/utils/jwt";
+import { departmentRoutes } from "../src/modules/department/department.route";
+import { workRequestServices } from "../src/modules/request/workRequest.service";
 
 const userRecord = (overrides: Partial<{
   isActive: boolean;
@@ -38,6 +44,30 @@ const viewer = (userId: string, role: Role) => ({
   name: "Test User",
   email: "test@example.test",
 });
+
+function replaceMethod(
+  context: TestContext,
+  target: object,
+  methodName: string,
+  implementation: unknown,
+) {
+  const originalDescriptor = Object.getOwnPropertyDescriptor(
+    target,
+    methodName,
+  );
+  Object.defineProperty(target, methodName, {
+    configurable: true,
+    value: implementation,
+    writable: true,
+  });
+  context.after(() => {
+    if (originalDescriptor) {
+      Object.defineProperty(target, methodName, originalDescriptor);
+    } else {
+      Reflect.deleteProperty(target, methodName);
+    }
+  });
+}
 
 const assignment = (paid: boolean) => ({
   id: "assignment-1",
@@ -235,6 +265,86 @@ test("work requests expose a phone only to their citizen owner", () => {
   );
 });
 
+test("department discovery allows Citizen, Manager, and Admin but rejects unauthenticated and Staff access", async (context) => {
+  replaceMethod(context, jwtUtils, "verifyToken", (_token: string) => ({
+    success: true,
+    data: { userId: "current-user" },
+  }));
+  replaceMethod(context, prisma.user, "findUnique", async (options: {
+    where: { id: string };
+  }) => {
+    const role = jwtUserRole;
+    void options;
+    return {
+      id: "current-user",
+      name: "Test User",
+      email: "test@example.test",
+      role,
+      isActive: true,
+      isDeleted: false,
+    };
+  });
+  replaceMethod(context, prisma.department, "findMany", async (options: unknown) => {
+    assert.deepEqual(options, {
+      select: { id: true, name: true },
+      orderBy: { name: "asc" },
+    });
+    return [{ id: "department-1", name: "Public Works" }];
+  });
+
+  let jwtUserRole: Role = Role.CITIZEN;
+  const app = express();
+  app.use(express.json());
+  app.use(cookieParser());
+  app.use("/departments", departmentRoutes);
+  app.use(
+    (
+      error: { statusCode?: number },
+      _request: express.Request,
+      response: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      response.status(error.statusCode ?? 500).json({
+        success: false,
+        statusCode: error.statusCode ?? 500,
+        name: "Error",
+        message: "Test error",
+      });
+    },
+  );
+
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}/departments`;
+
+    const unauthenticated = await fetch(url);
+    assert.equal(unauthenticated.status, 401);
+
+    for (const role of [Role.CITIZEN, Role.MANAGER, Role.ADMIN]) {
+      jwtUserRole = role;
+      const response = await fetch(url, {
+        headers: { authorization: "Bearer test-token" },
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.deepEqual(body.data, [
+        { id: "department-1", name: "Public Works" },
+      ]);
+    }
+
+    jwtUserRole = Role.STAFF;
+    const staffResponse = await fetch(url, {
+      headers: { authorization: "Bearer test-token" },
+    });
+    assert.equal(staffResponse.status, 403);
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
+
 test("staff invitation detail response omits request.phone and preserves other fields", () => {
   const invitation = {
     id: "invitation-1",
@@ -268,6 +378,74 @@ test("staff invitation detail response omits request.phone and preserves other f
   assert.deepEqual(result.request.department, invitation.request.department);
   assert.deepEqual(result.request.citizen, invitation.request.citizen);
   assert.deepEqual(result.staff, invitation.staff);
+});
+
+test("work-request deletion enforces ownership and PENDING status", async (context) => {
+  const citizen = {
+    userId: "citizen-1",
+    name: "Citizen",
+    email: "citizen@example.test",
+    role: Role.CITIZEN,
+  };
+  let existingRequest: {
+    id: string;
+    citizenId: string;
+    status: WorkStatus;
+  } | null = null;
+
+  replaceMethod(context, prisma.workRequest, "findUnique", async () => existingRequest);
+  replaceMethod(context, prisma.workRequest, "delete", async () => ({
+    id: "request-1",
+    status: WorkStatus.PENDING,
+  }));
+
+  await assert.rejects(
+    workRequestServices.deleteWorkRequestService("missing-request", citizen),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 404,
+  );
+
+  existingRequest = {
+    id: "request-1",
+    citizenId: "citizen-2",
+    status: WorkStatus.PENDING,
+  };
+  await assert.rejects(
+    workRequestServices.deleteWorkRequestService("request-1", citizen),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 403,
+  );
+
+  existingRequest = {
+    id: "request-1",
+    citizenId: "citizen-1",
+    status: WorkStatus.REQUESTED,
+  };
+  await assert.rejects(
+    workRequestServices.deleteWorkRequestService("request-1", citizen),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 400,
+  );
+
+  existingRequest = {
+    id: "request-1",
+    citizenId: "citizen-1",
+    status: WorkStatus.PENDING,
+  };
+  const deleted = await workRequestServices.deleteWorkRequestService(
+    "request-1",
+    citizen,
+  );
+  assert.equal(deleted.id, "request-1");
 });
 
 test("credentialed CORS reflects only explicitly configured frontend origins", async () => {
@@ -318,8 +496,49 @@ test("credentialed CORS reflects only explicitly configured frontend origins", a
     const untrusted = await fetch(url, {
       headers: { Origin: "https://untrusted.example" },
     });
+    assert.equal(untrusted.status, 403);
     assert.equal(
       untrusted.headers.get("access-control-allow-origin"),
+      null,
+    );
+
+    const trustedPreflight = await fetch(url, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://nagarlink.example",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type",
+      },
+    });
+    assert.equal(trustedPreflight.status, 204);
+    assert.equal(
+      trustedPreflight.headers.get("access-control-allow-origin"),
+      "https://nagarlink.example",
+    );
+    assert.equal(
+      trustedPreflight.headers.get("access-control-allow-credentials"),
+      "true",
+    );
+    assert.match(
+      trustedPreflight.headers.get("access-control-allow-methods") ?? "",
+      /POST/,
+    );
+    assert.match(
+      trustedPreflight.headers.get("access-control-allow-headers") ?? "",
+      /authorization/i,
+    );
+
+    const untrustedPreflight = await fetch(url, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://untrusted.example",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type",
+      },
+    });
+    assert.equal(untrustedPreflight.status, 403);
+    assert.equal(
+      untrustedPreflight.headers.get("access-control-allow-origin"),
       null,
     );
 
