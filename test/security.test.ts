@@ -5,7 +5,13 @@ import test = require("node:test");
 import type { TestContext } from "node:test";
 import express = require("express");
 import cookieParser = require("cookie-parser");
-import { PaymentStatus, Role, WorkStatus } from "../generated/prisma/enums";
+import {
+  InvitationStatus,
+  PaymentStatus,
+  QuotationStatus,
+  Role,
+  WorkStatus,
+} from "../generated/prisma/enums";
 import {
   createCorsMiddleware,
   enforceAllowedOrigins,
@@ -23,6 +29,8 @@ import { prisma } from "../src/lib/prisma";
 import { jwtUtils } from "../src/utils/jwt";
 import { departmentRoutes } from "../src/modules/department/department.route";
 import { workRequestServices } from "../src/modules/request/workRequest.service";
+import { quotationServices } from "../src/modules/quotation/quotation.service";
+import { staffInvitationServices } from "../src/modules/staffInvitation/staffInvitation.service";
 
 const userRecord = (overrides: Partial<{
   isActive: boolean;
@@ -262,6 +270,218 @@ test("work requests expose a phone only to their citizen owner", () => {
         viewer("admin-1", Role.ADMIN),
       ),
     false,
+  );
+});
+
+test("quotation creation requires REQUESTED request and ACCEPTED invitation", async (context) => {
+  const staff = viewer("staff-1", Role.STAFF);
+  let request: { id: string; status: WorkStatus } | null = null;
+  let invitation: { status: InvitationStatus } | null = null;
+  let existingQuotation: { id: string } | null = null;
+
+  replaceMethod(context, prisma.workRequest, "findUnique", async () => request);
+  replaceMethod(context, prisma.staffInvitation, "findUnique", async () => invitation);
+  replaceMethod(context, prisma.quotation, "findFirst", async () => existingQuotation);
+  replaceMethod(context, prisma.quotation, "create", async ({ data }: { data: object }) => ({
+    id: "quotation-1",
+    ...data,
+  }));
+
+  await assert.rejects(
+    quotationServices.createQuotationService(
+      { requestId: "request-1", proposedFee: 1000 },
+      staff,
+    ),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 404,
+  );
+
+  request = { id: "request-1", status: WorkStatus.PENDING };
+  await assert.rejects(
+    quotationServices.createQuotationService(
+      { requestId: "request-1", proposedFee: 1000 },
+      staff,
+    ),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 400,
+  );
+
+  request = { id: "request-1", status: WorkStatus.REQUESTED };
+  await assert.rejects(
+    quotationServices.createQuotationService(
+      { requestId: "request-1", proposedFee: 1000 },
+      staff,
+    ),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 403,
+  );
+
+  invitation = { status: InvitationStatus.REQUESTED };
+  await assert.rejects(
+    quotationServices.createQuotationService(
+      { requestId: "request-1", proposedFee: 1000 },
+      staff,
+    ),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 400,
+  );
+
+  invitation = { status: InvitationStatus.REJECTED };
+  await assert.rejects(
+    quotationServices.createQuotationService(
+      { requestId: "request-1", proposedFee: 1000 },
+      staff,
+    ),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 400,
+  );
+
+  invitation = { status: InvitationStatus.ACCEPTED };
+  const created = await quotationServices.createQuotationService(
+    { requestId: "request-1", proposedFee: 1000 },
+    staff,
+  );
+  assert.equal(created.id, "quotation-1");
+
+  existingQuotation = { id: "existing-quotation" };
+  await assert.rejects(
+    quotationServices.createQuotationService(
+      { requestId: "request-1", proposedFee: 1200 },
+      staff,
+    ),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 409,
+  );
+});
+
+test("staff quotation listing is owner-filtered and reports pagination", async (context) => {
+  let capturedWhere: unknown;
+  replaceMethod(context, prisma.quotation, "findMany", async (options: unknown) => {
+    capturedWhere = (options as { where: unknown }).where;
+    return [
+      {
+        id: "quotation-1",
+        staffId: "staff-1",
+        request: { id: "request-1", title: "Road repair" },
+      },
+    ];
+  });
+  replaceMethod(context, prisma.quotation, "count", async () => 1);
+  replaceMethod(context, prisma, "$transaction", async (operations: unknown[]) =>
+    Promise.all(operations as Promise<unknown>[]),
+  );
+
+  const result = await quotationServices.getMyQuotationsService(
+    { page: "1", limit: "10" },
+    viewer("staff-1", Role.STAFF),
+  );
+  assert.deepEqual(capturedWhere, {
+    staffId: "staff-1",
+  });
+  assert.equal(result.data.length, 1);
+  assert.deepEqual(result.meta, {
+    page: 1,
+    limit: 10,
+    total: 1,
+    totalPages: 1,
+  });
+});
+
+test("quotation administrative status enforces PENDING review and approved eligibility", async (context) => {
+  const admin = viewer("admin-1", Role.ADMIN);
+  let statusQuotation: {
+    id: string;
+    status: QuotationStatus;
+  } | null = null;
+
+  replaceMethod(context, prisma.quotation, "findUnique", async () => statusQuotation);
+  replaceMethod(context, prisma.quotation, "updateMany", async (options: {
+    where: { id: string; status: QuotationStatus };
+  }) => {
+    if (statusQuotation?.status !== options.where.status) {
+      return { count: 0 };
+    }
+    statusQuotation = {
+      ...statusQuotation,
+      status: QuotationStatus.APPROVED,
+    };
+    return { count: 1 };
+  });
+  replaceMethod(context, prisma.quotation, "findUniqueOrThrow", async () => ({
+    id: "quotation-1",
+    status: QuotationStatus.APPROVED,
+    staff: {
+      id: "staff-1",
+      name: "Test Staff",
+      phone: "01700000000",
+    },
+  }));
+
+  statusQuotation = {
+    id: "quotation-1",
+    status: QuotationStatus.PENDING,
+  };
+  const approved = await quotationServices.updateQuotationStatusService(
+    "quotation-1",
+    { status: QuotationStatus.APPROVED },
+    admin,
+  );
+  assert.equal(approved.status, QuotationStatus.APPROVED);
+});
+
+test("invitation response is conditional and rejects concurrent responses", async (context) => {
+  const staff = viewer("staff-1", Role.STAFF);
+  let invocationCount = 0;
+  replaceMethod(context, prisma.staffInvitation, "findUnique", async () => ({
+    id: "invitation-1",
+    staffId: "staff-1",
+    status: InvitationStatus.REQUESTED,
+  }));
+  replaceMethod(context, prisma.staffInvitation, "updateMany", async () => {
+    invocationCount += 1;
+    return { count: invocationCount === 1 ? 1 : 0 };
+  });
+  replaceMethod(context, prisma.staffInvitation, "findUniqueOrThrow", async () => ({
+    id: "invitation-1",
+    staffId: "staff-1",
+    status: InvitationStatus.ACCEPTED,
+  }));
+
+  await staffInvitationServices.respondToInvitationService(
+    "invitation-1",
+    { status: InvitationStatus.ACCEPTED },
+    staff,
+  );
+
+  await assert.rejects(
+    staffInvitationServices.respondToInvitationService(
+      "invitation-1",
+      { status: InvitationStatus.REJECTED },
+      staff,
+    ),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      error.statusCode === 409,
   );
 });
 

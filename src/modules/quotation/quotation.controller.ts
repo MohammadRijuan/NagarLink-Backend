@@ -42,6 +42,24 @@ const getAllQuotations = catchAsync(
   },
 );
 
+const getMyQuotations = catchAsync(
+  async (req: Request, res: Response) => {
+    const { data, meta } =
+      await quotationServices.getMyQuotationsService(
+        req.query,
+        req.user!,
+      );
+
+    sendResponse(res, {
+      statusCode: httpStatus.OK,
+      success: true,
+      message: "Staff quotations retrieved successfully",
+      data,
+      meta,
+    });
+  },
+);
+
 // Get Quotation By ID
 const getQuotationById = catchAsync(
   async (req: Request, res: Response) => {
@@ -143,6 +161,7 @@ const selectQuotation = catchAsync(
 export const quotationControllers = {
   createQuotation,
   getAllQuotations,
+  getMyQuotations,
   getQuotationById,
   updateQuotation,
   updateQuotationStatus,

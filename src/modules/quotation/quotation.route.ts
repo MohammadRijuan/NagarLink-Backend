@@ -30,6 +30,12 @@ router.post(
   quotationControllers.selectQuotation,
 );
 
+router.get(
+  "/my-quotations",
+  auth(Role.STAFF),
+  quotationControllers.getMyQuotations,
+);
+
 // Admin / Manager gets all quotations
 router.get(
   "/",

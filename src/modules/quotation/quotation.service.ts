@@ -1,6 +1,7 @@
 
 import httpStatus from "http-status";
 import {
+  InvitationStatus,
   PaymentStatus,
   QuotationStatus,
   Role,
@@ -41,6 +42,36 @@ const createQuotationService = async (
     );
   }
 
+  if (request.status !== WorkStatus.REQUESTED) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "Quotations can only be submitted for work requests in REQUESTED status",
+    );
+  }
+
+  const invitation = await prisma.staffInvitation.findUnique({
+    where: {
+      requestId_staffId: {
+        requestId,
+        staffId: user.userId,
+      },
+    },
+  });
+
+  if (!invitation) {
+    throw new AppError(
+      httpStatus.FORBIDDEN,
+      "You do not have an invitation for this work request",
+    );
+  }
+
+  if (invitation.status !== InvitationStatus.ACCEPTED) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "You must accept the invitation before submitting a quotation",
+    );
+  }
+
   const existingQuotation = await prisma.quotation.findFirst({
     where: {
       requestId,
@@ -64,6 +95,71 @@ const createQuotationService = async (
   });
 
   return result;
+};
+
+const getMyQuotationsService = async (
+  query: any,
+  user: RequestUser,
+) => {
+  const page = Number(query.page) || 1;
+  const limit = Number(query.limit) || 10;
+  const skip = (page - 1) * limit;
+
+  const where = {
+    staffId: user.userId,
+    ...(query.status
+      ? {
+          status: query.status,
+        }
+      : {}),
+  };
+
+  const [data, total] = await prisma.$transaction([
+    prisma.quotation.findMany({
+      where,
+      skip,
+      take: limit,
+      orderBy: {
+        [query.sortBy || "createdAt"]: query.sortOrder || "desc",
+      },
+      include: {
+        request: {
+          select: {
+            id: true,
+            title: true,
+            description: true,
+            division: true,
+            city: true,
+            address: true,
+            postalCode: true,
+            status: true,
+            rejectionReason: true,
+            createdAt: true,
+            updatedAt: true,
+            department: {
+              select: {
+                id: true,
+                name: true,
+              },
+            },
+          },
+        },
+      },
+    }),
+    prisma.quotation.count({
+      where,
+    }),
+  ]);
+
+  return {
+    data,
+    meta: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit),
+    },
+  };
 };
 
 // 2. Get all quotations
@@ -257,13 +353,25 @@ const updateQuotationStatusService = async (
     );
   }
 
-  const result = await prisma.quotation.update({
+  const statusUpdate = await prisma.quotation.updateMany({
     where: {
       id,
+      status: QuotationStatus.PENDING,
     },
     data: {
       status: payload.status,
     },
+  });
+
+  if (statusUpdate.count !== 1) {
+    throw new AppError(
+      httpStatus.CONFLICT,
+      "This quotation has already been reviewed or selected",
+    );
+  }
+
+  const result = await prisma.quotation.findUniqueOrThrow({
+    where: { id },
     include: {
       staff: {
         omit: {
@@ -351,10 +459,10 @@ const selectQuotationService = async (
     );
   }
 
-  if (quotation.status !== QuotationStatus.PENDING) {
+  if (quotation.status !== QuotationStatus.APPROVED) {
     throw new AppError(
       httpStatus.BAD_REQUEST,
-      "This quotation is not available for selection",
+      "This quotation has not been approved for selection",
     );
   }
 
@@ -394,24 +502,34 @@ const selectQuotationService = async (
       );
     }
 
-    // Approve selected quotation
-    await tx.quotation.update({
+    // Reserve selection only if administrative approval is still effective
+    const selectedUpdate = await tx.quotation.updateMany({
       where: {
         id: quotation.id,
+        status: QuotationStatus.APPROVED,
       },
       data: {
         status: QuotationStatus.APPROVED,
       },
     });
 
-    // Reject other pending quotations for this request
+    if (selectedUpdate.count !== 1) {
+      throw new AppError(
+        httpStatus.CONFLICT,
+        "This quotation is no longer available for selection",
+      );
+    }
+
+    // Reject other pending or approved quotations for this request
     await tx.quotation.updateMany({
       where: {
         requestId: quotation.requestId,
         id: {
           not: quotation.id,
         },
-        status: QuotationStatus.PENDING,
+        status: {
+          in: [QuotationStatus.PENDING, QuotationStatus.APPROVED],
+        },
       },
       data: {
         status: QuotationStatus.REJECTED,
@@ -445,6 +563,7 @@ const selectQuotationService = async (
 export const quotationServices = {
   createQuotationService,
   getAllQuotationsService,
+  getMyQuotationsService,
   getQuotationByIdService,
   updateQuotationService,
   updateQuotationStatusService,

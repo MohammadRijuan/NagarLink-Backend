@@ -427,15 +427,28 @@ const respondToInvitationService = async (
     );
   }
 
-  // 5. Update invitation
-  const result = await prisma.staffInvitation.update({
+  // 5. Atomically update only an owning REQUESTED invitation
+  const updateResult = await prisma.staffInvitation.updateMany({
     where: {
       id,
+      staffId: user.userId,
+      status: InvitationStatus.REQUESTED,
     },
     data: {
       status: payload.status,
-      responseNote: payload.responseNote!,
+      responseNote: payload.responseNote ?? null,
     },
+  });
+
+  if (updateResult.count !== 1) {
+    throw new AppError(
+      httpStatus.CONFLICT,
+      "This invitation has already been answered",
+    );
+  }
+
+  return prisma.staffInvitation.findUniqueOrThrow({
+    where: { id },
     include: {
       request: {
         select: {
@@ -446,8 +459,6 @@ const respondToInvitationService = async (
       },
     },
   });
-
-  return result;
 };
 
 const deleteStaffInvitationService = async (
