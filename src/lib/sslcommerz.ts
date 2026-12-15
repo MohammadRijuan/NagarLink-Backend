@@ -19,6 +19,32 @@ const getBaseUrl = () => {
   return config.ssl_base_url.replace(/\/+$/, "");
 };
 
+// Serverless hosts can hit transient connect timeouts to the gateway, so each
+// call gets a few attempts before the error is surfaced to the caller.
+const fetchWithRetry = async (
+  url: string,
+  init: RequestInit,
+  attempts = 3,
+): Promise<Response> => {
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await fetch(url, { ...init, signal: AbortSignal.timeout(8000) });
+    } catch (error) {
+      lastError = error;
+      if (attempt < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+      }
+    }
+  }
+
+  const cause = (lastError as { cause?: { code?: string } })?.cause?.code;
+  throw new Error(
+    `Could not reach the SSLCommerz server${cause ? ` (${cause})` : ""}`,
+  );
+};
+
 export const createSslCommerzSession = async (
   payload: Record<string, string>,
 ): Promise<SslCommerzResponse> => {
@@ -30,7 +56,7 @@ export const createSslCommerzSession = async (
     ...payload,
   });
 
-  const response = await fetch(`${baseUrl}/gwprocess/v4/api.php`, {
+  const response = await fetchWithRetry(`${baseUrl}/gwprocess/v4/api.php`, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -57,7 +83,7 @@ export const validateSslCommerzPayment = async (
     format: "json",
   });
 
-  const response = await fetch(
+  const response = await fetchWithRetry(
     `${baseUrl}/validator/api/validationserverAPI.php?${params.toString()}`,
     {
       method: "GET",

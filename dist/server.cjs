@@ -5318,6 +5318,23 @@ var getBaseUrl = () => {
   }
   return config_default.ssl_base_url.replace(/\/+$/, "");
 };
+var fetchWithRetry = async (url, init, attempts = 3) => {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await fetch(url, { ...init, signal: AbortSignal.timeout(8e3) });
+    } catch (error) {
+      lastError = error;
+      if (attempt < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+      }
+    }
+  }
+  const cause = lastError?.cause?.code;
+  throw new Error(
+    `Could not reach the SSLCommerz server${cause ? ` (${cause})` : ""}`
+  );
+};
 var createSslCommerzSession = async (payload) => {
   const baseUrl = getBaseUrl();
   const formData = new URLSearchParams({
@@ -5325,7 +5342,7 @@ var createSslCommerzSession = async (payload) => {
     store_passwd: config_default.ssl_store_password,
     ...payload
   });
-  const response = await fetch(`${baseUrl}/gwprocess/v4/api.php`, {
+  const response = await fetchWithRetry(`${baseUrl}/gwprocess/v4/api.php`, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded"
@@ -5345,7 +5362,7 @@ var validateSslCommerzPayment = async (valId) => {
     store_passwd: config_default.ssl_store_password,
     format: "json"
   });
-  const response = await fetch(
+  const response = await fetchWithRetry(
     `${baseUrl}/validator/api/validationserverAPI.php?${params.toString()}`,
     {
       method: "GET",
