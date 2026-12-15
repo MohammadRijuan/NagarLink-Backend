@@ -353,6 +353,22 @@ const updateQuotationStatusService = async (
     );
   }
 
+  const parentRequest = await prisma.workRequest.findUnique({
+    where: { id: quotation.requestId },
+    select: { status: true, selectedQuotationId: true },
+  });
+
+  if (
+    !parentRequest ||
+    parentRequest.status !== WorkStatus.REQUESTED ||
+    parentRequest.selectedQuotationId
+  ) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "This work request is no longer open for quotation review",
+    );
+  }
+
   const statusUpdate = await prisma.quotation.updateMany({
     where: {
       id,

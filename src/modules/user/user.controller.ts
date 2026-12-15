@@ -35,7 +35,11 @@ const updateUserById = catchAsync(async (req: Request, res: Response) => {
   const id = req.params.id as string;
   const payload = req.body;
 
-  const result = await userServices.updateUserByIdService(id, payload);
+  const result = await userServices.updateUserByIdService(
+    id,
+    payload,
+    req.user?.userId,
+  );
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -48,7 +52,7 @@ const updateUserById = catchAsync(async (req: Request, res: Response) => {
 const deleteUserById = catchAsync(async (req: Request, res: Response) => {
   const id = req?.params.id
 
-  await userServices.deleteUserByIdService(id as string)
+  await userServices.deleteUserByIdService(id as string, req.user?.userId)
 
   sendResponse(res, {
     statusCode: httpStatus.OK,

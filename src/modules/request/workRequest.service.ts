@@ -1,4 +1,4 @@
-import { Role, WorkStatus } from "../../../generated/prisma/enums";
+import { PaymentStatus, Role, WorkStatus } from "../../../generated/prisma/enums";
 import { WorkRequestWhereInput } from "../../../generated/prisma/models";
 import { IQuery } from "../../interfaces";
 import { prisma } from "../../lib/prisma";
@@ -193,8 +193,18 @@ const getWorkRequestByIdService = async (id: string, user: RequestUser) => {
         },
       },
       department: true,
-      quotations: true,
-      staffInvitations: true,
+      quotations: {
+        // Citizens compare only manager-approved quotations; managers/admins
+        // see every quotation. Staff identity is limited to id + name.
+        ...(user.role === Role.CITIZEN
+          ? { where: { status: "APPROVED" as const } }
+          : {}),
+        include: { staff: { select: { id: true, name: true } } },
+        orderBy: { proposedFee: "asc" },
+      },
+      staffInvitations: {
+        include: { staff: { select: { id: true, name: true } } },
+      },
       payments: true,
     },
   });
@@ -276,7 +286,26 @@ const updateWorkRequestStatusService = async (
   }
   
 
-  if (workRequest.status !== WorkStatus.PENDING) {
+  // Managers/admins may only open a request for quotations or reject it.
+  // PAID / ASSIGNED / COMPLETED etc. are set exclusively by the workflow
+  // (payment verification, assignment review) and can never be forced here.
+  if (
+    payload.status !== WorkStatus.REQUESTED &&
+    payload.status !== WorkStatus.REJECTED
+  ) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "Only REQUESTED or REJECTED can be set manually; other statuses are driven by the workflow",
+    );
+  }
+
+  const canChange =
+    workRequest.status === WorkStatus.PENDING ||
+    (workRequest.status === WorkStatus.REQUESTED &&
+      payload.status === WorkStatus.REJECTED &&
+      !workRequest.selectedQuotationId);
+
+  if (!canChange || workRequest.status === payload.status) {
     throw new AppError(
       httpStatus.BAD_REQUEST,
       "Work request status cannot be changed",
@@ -312,6 +341,77 @@ const updateWorkRequestStatusService = async (
   });
 
   return projectWorkRequestContact(result, user);
+};
+
+const PAYMENT_SESSION_WINDOW_MS = 30 * 60 * 1000;
+
+// Citizen walks away: no quotation suits them, or they changed their mind
+// after selecting one but before paying the advance.
+const declineWorkRequestService = async (id: string, user: RequestUser) => {
+  const workRequest = await prisma.workRequest.findUnique({
+    where: { id },
+    include: { payments: true },
+  });
+
+  if (!workRequest) {
+    throw new AppError(httpStatus.NOT_FOUND, "Work request not found");
+  }
+
+  if (workRequest.citizenId !== user.userId) {
+    throw new AppError(
+      httpStatus.FORBIDDEN,
+      "You are not allowed to decline this work request",
+    );
+  }
+
+  if (
+    workRequest.status !== WorkStatus.REQUESTED &&
+    workRequest.status !== WorkStatus.CITIZEN_ACCEPTED
+  ) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "Only requests that are waiting for your decision can be declined",
+    );
+  }
+
+  if (workRequest.payments.some((p) => p.status === PaymentStatus.PAID)) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "An advance has already been paid for this request",
+    );
+  }
+
+  const activeSession = workRequest.payments.find(
+    (p) =>
+      p.status === PaymentStatus.PENDING &&
+      Date.now() - p.createdAt.getTime() < PAYMENT_SESSION_WINDOW_MS,
+  );
+
+  if (activeSession) {
+    throw new AppError(
+      httpStatus.CONFLICT,
+      "A payment session is still open. Finish or cancel it at the gateway, then try again.",
+    );
+  }
+
+  return prisma.$transaction(async (tx) => {
+    await tx.payment.updateMany({
+      where: { requestId: id, status: PaymentStatus.PENDING },
+      data: { status: PaymentStatus.FAILED },
+    });
+
+    await tx.quotation.updateMany({
+      where: { requestId: id, status: { in: ["PENDING", "APPROVED"] } },
+      data: { status: "REJECTED" },
+    });
+
+    return tx.workRequest.update({
+      where: { id },
+      data: { status: WorkStatus.CITIZEN_DECLINED },
+      omit: { citizenId: true },
+      include: { department: true },
+    });
+  });
 };
 
 const deleteWorkRequestService = async (
@@ -357,5 +457,6 @@ export const workRequestServices = {
   getWorkRequestByIdService,
   updateWorkRequestService,
   updateWorkRequestStatusService,
+  declineWorkRequestService,
   deleteWorkRequestService,
 };

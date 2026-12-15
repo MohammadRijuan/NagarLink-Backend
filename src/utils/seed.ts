@@ -49,11 +49,10 @@ export const seedAdmin = async () => {
   } catch (error) {
     console.log("Error seeding admin", error);
 
-    await prisma.user.delete({
-      where: {
-        email: config.tester_admin_email,
-      },
-    });
+    // Only clean up a half-created tester account, never match on a missing email.
+    if (config.tester_admin_email) {
+      await prisma.user.deleteMany({ where: { email: config.tester_admin_email } });
+    }
   }
 };
 
@@ -101,11 +100,10 @@ export const seedManager = async () => {
   } catch (error) {
     console.log("error seeding manager", error);
 
-    await prisma.user.delete({
-      where: {
-        email: config.tester_manager_email,
-      },
-    });
+    // Only clean up a half-created tester account, never match on a missing email.
+    if (config.tester_manager_email) {
+      await prisma.user.deleteMany({ where: { email: config.tester_manager_email } });
+    }
   }
 };
 
@@ -153,10 +151,9 @@ export const seedStaff = async () => {
   } catch (error) {
     console.log("error seeding staff", error);
 
-    await prisma.user.delete({
-      where: {
-        email: config.tester_staff_email,
-      },
-    });
+    // Only clean up a half-created tester account, never match on a missing email.
+    if (config.tester_staff_email) {
+      await prisma.user.deleteMany({ where: { email: config.tester_staff_email } });
+    }
   }
 };

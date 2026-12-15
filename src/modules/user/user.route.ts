@@ -1,3 +1,4 @@
+import { statsControllers } from "../stats/stats.controller";
 import { Router } from "express";
 import { auth } from "../../middlewares/checkAuth";
 import { Role } from "../../../generated/prisma/enums";
@@ -11,6 +12,13 @@ const router = Router();
 router.get("/", auth(Role.ADMIN), userControllers.getAllUsers);
 
 // Get all staff
+// Role-aware dashboard counts for the signed-in user (any role).
+router.get(
+  "/me/dashboard",
+  auth(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.CITIZEN),
+  statsControllers.getDashboardSummary,
+);
+
 router.get(
   "/all-staffs",
   auth(Role.ADMIN, Role.MANAGER),

@@ -1,3 +1,4 @@
+import { statsControllers } from "../stats/stats.controller";
 import { Router } from "express"
 import { Role } from "../../../generated/prisma/enums";
 import { departmentControllers } from "./department.controller";
@@ -17,6 +18,9 @@ router.post(
   validateRequest({ body: createDepartmentSchema }),
   departmentControllers.createDepartment,
 );
+
+// Public homepage statistics (no authentication; aggregate numbers only).
+router.get("/public-stats", statsControllers.getPublicStats);
 
 router.get(
   "/",

@@ -58,6 +58,13 @@ router.patch(
 );
 
 // Citizen deletes their own work request
+router.patch(
+  "/:id/decline",
+  auth(Role.CITIZEN),
+  validateRequest({ params: workRequestIdParamsSchema }),
+  workRequestControllers.declineWorkRequest,
+);
+
 router.delete(
   "/:id",
   auth(Role.CITIZEN),

@@ -22,7 +22,10 @@ const createStaffApplicationService = async (
     },
   });
 
-  if (existingApplication) {
+  if (
+    existingApplication &&
+    existingApplication.status !== StaffApplicationStatus.REJECTED
+  ) {
     throw new AppError(
       httpStatus.CONFLICT,
       "You have already submitted a staff application",
@@ -42,6 +45,31 @@ const createStaffApplicationService = async (
         postalCode: payload.postalCode,
       },
     });
+
+    // A rejected applicant may re-apply: the same record is reopened as PENDING.
+    if (existingApplication) {
+      return await tx.staffApplication.update({
+        where: { id: existingApplication.id },
+        data: {
+          experience: payload.experience,
+          experienceDetails: payload.experienceDetails,
+          status: StaffApplicationStatus.PENDING,
+        },
+        include: {
+          applicant: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              division: true,
+              district: true,
+              address: true,
+              postalCode: true,
+            },
+          },
+        },
+      });
+    }
 
     // Create staff application
     return await tx.staffApplication.create({

@@ -20,6 +20,7 @@ const getAllStaffService = async (query: IQuery) => {
   // Only STAFF users
   andConditions.push({
     role: Role.STAFF,
+    isDeleted: false,
   });
 
   // Search by name or email
@@ -121,26 +122,34 @@ const deleteStaffService = async (id: string) => {
     where: {
       id,
       role: Role.STAFF,
+      isDeleted: false,
     },
   });
 
   if (!isExist) {
-    throw new AppError(
-      httpStatus.NOT_FOUND,
-      "Staff not found",
-    );
+    throw new AppError(httpStatus.NOT_FOUND, "Staff not found");
   }
 
-  const result = await prisma.user.delete({
+  const activeWork = await prisma.assignment.count({
     where: {
-      id,
-    },
-    omit: {
-      password: true,
+      staffId: id,
+      status: { in: ["ONGOING", "COMPLETION_SUBMITTED"] },
     },
   });
 
-  return result;
+  if (activeWork > 0) {
+    throw new AppError(
+      httpStatus.CONFLICT,
+      "This staff member has ongoing assignments and cannot be removed yet",
+    );
+  }
+
+  // Soft delete keeps assignment, payment and feedback history intact.
+  return prisma.user.update({
+    where: { id },
+    data: { isDeleted: true, isActive: false, deletedAt: new Date() },
+    omit: { password: true },
+  });
 };
 
 export const staffServices = {

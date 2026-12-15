@@ -926,7 +926,43 @@ const getPaymentByIdService = async (
 // EXPORT SERVICES
 // ============================================
 
+const getAllPaymentsService = async (
+  query: { page?: string; limit?: string; status?: string },
+  user: RequestUser,
+) => {
+  const limit = Math.min(Number(query.limit) || 10, 100);
+  const page = Math.max(Number(query.page) || 1, 1);
+  const validStatuses = Object.values(PaymentStatus) as string[];
+
+  const where = {
+    ...(user.role === "CITIZEN" ? { request: { citizenId: user.userId } } : {}),
+    ...(query.status && validStatuses.includes(query.status)
+      ? { status: query.status as PaymentStatus }
+      : {}),
+  };
+
+  const [data, total] = await prisma.$transaction([
+    prisma.payment.findMany({
+      where,
+      skip: (page - 1) * limit,
+      take: limit,
+      orderBy: { createdAt: "desc" },
+      omit: { gatewayResponse: true },
+      include: {
+        request: { select: { id: true, title: true, status: true } },
+      },
+    }),
+    prisma.payment.count({ where }),
+  ]);
+
+  return {
+    data,
+    meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+  };
+};
+
 export const paymentServices = {
+  getAllPaymentsService,
   createPaymentService,
   paymentSuccessService,
   paymentFailureService,

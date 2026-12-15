@@ -41,6 +41,8 @@ const getAllUserService = async (query: IQuery) => {
     });
   }
 
+  andConditions.push({ isDeleted: false });
+
   const users = await prisma.user.findMany({
     where: {
       AND: andConditions,
@@ -71,9 +73,13 @@ const getAllUserService = async (query: IQuery) => {
 };
 
 const getUserByIdService = async (userId: string) => {
+  // Route is ADMIN-only: admins may inspect any account (never the password hash).
   const user = await prisma.user.findUnique({
     where: {
       id: userId,
+    },
+    omit: {
+      password: true,
     },
   });
 
@@ -81,34 +87,14 @@ const getUserByIdService = async (userId: string) => {
     throw new AppError(httpStatus.NOT_FOUND, "User not found");
   }
 
-  // Check deleted or inactive user
-  if (user.isDeleted || !user.isActive) {
-    throw new AppError(httpStatus.FORBIDDEN, "User is inactive or deleted");
-  }
-
-  if (user.role === "CITIZEN") {
-    throw new AppError(
-      httpStatus.FORBIDDEN,
-      "You are not allowed to access this information",
-    );
-  }
-  if (user.role === "MANAGER") {
-    throw new AppError(
-      httpStatus.FORBIDDEN,
-      "You are not allowed to access this information",
-    );
-  }
-  if (user.role === "STAFF") {
-    throw new AppError(
-      httpStatus.FORBIDDEN,
-      "You are not allowed to access this information",
-    );
-  }
-
   return user;
 };
 
-const updateUserByIdService = async (userId: string, payload: IUpdateUser) => {
+const updateUserByIdService = async (
+  userId: string,
+  payload: IUpdateUser,
+  actorId?: string,
+) => {
   const User = await prisma.user.findUnique({
     where: {
       id: userId,
@@ -122,6 +108,17 @@ const updateUserByIdService = async (userId: string, payload: IUpdateUser) => {
   // Check deleted or inactive user
   if (User.isDeleted) {
     throw new AppError(httpStatus.FORBIDDEN, "User is deleted");
+  }
+
+  if (
+    actorId === userId &&
+    (payload.isActive === false ||
+      (payload.role !== undefined && payload.role !== User.role))
+  ) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "You cannot deactivate or change the role of your own account",
+    );
   }
 
   const updatedUser = await prisma.user.update({
@@ -137,7 +134,7 @@ const updateUserByIdService = async (userId: string, payload: IUpdateUser) => {
   return updatedUser;
 };
 
-const deleteUserByIdService = async (userId: string) => {
+const deleteUserByIdService = async (userId: string, actorId?: string) => {
   const User = await prisma.user.findUnique({
     where: {
       id: userId,
@@ -148,18 +145,32 @@ const deleteUserByIdService = async (userId: string) => {
     throw new AppError(httpStatus.NOT_FOUND, "User not found");
   }
 
-  // Check deleted or inactive user
   if (User.isDeleted) {
     throw new AppError(httpStatus.FORBIDDEN, "User is deleted");
   }
 
-  const deleteUser = await prisma.user.delete({
+  if (actorId === userId) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      "You cannot delete your own account",
+    );
+  }
+
+  // Soft delete: assignments, payments and feedback reference users, so a hard
+  // delete would cascade-erase financial/work history (or fail on foreign keys).
+  return prisma.user.update({
     where: {
       id: userId,
     },
+    data: {
+      isDeleted: true,
+      isActive: false,
+      deletedAt: new Date(),
+    },
+    omit: {
+      password: true,
+    },
   });
-
-  return deleteUser;
 };
 
 const getAllStaffsService = async (query: IQuery) => {
@@ -200,6 +211,7 @@ const getAllStaffsService = async (query: IQuery) => {
     where: {
       AND: andConditions,
       role: Role.STAFF,
+      isDeleted: false,
     },
     take: limit,
     skip,
@@ -213,6 +225,7 @@ const getAllStaffsService = async (query: IQuery) => {
     where: {
       AND: andConditions,
       role: Role.STAFF,
+      isDeleted: false,
     },
   });
 

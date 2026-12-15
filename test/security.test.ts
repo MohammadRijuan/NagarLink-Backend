@@ -413,6 +413,10 @@ test("quotation administrative status enforces PENDING review and approved eligi
   } | null = null;
 
   replaceMethod(context, prisma.quotation, "findUnique", async () => statusQuotation);
+  replaceMethod(context, prisma.workRequest, "findUnique", async () => ({
+    status: WorkStatus.REQUESTED,
+    selectedQuotationId: null,
+  }));
   replaceMethod(context, prisma.quotation, "updateMany", async (options: {
     where: { id: string; status: QuotationStatus };
   }) => {
@@ -812,4 +816,87 @@ test("feedback endpoints are mounted behind authentication", async () => {
       process.env.NODE_ENV = previousNodeEnv;
     }
   }
+});
+
+
+test("managers cannot force payment-driven work request statuses", async (context) => {
+  const manager = viewer("manager-1", Role.MANAGER);
+  replaceMethod(context, prisma.workRequest, "findUnique", async () => ({
+    id: "request-1",
+    status: WorkStatus.PENDING,
+    selectedQuotationId: null,
+  }));
+
+  for (const status of [
+    WorkStatus.ADVANCE_PAID,
+    WorkStatus.ASSIGNED,
+    WorkStatus.COMPLETED,
+    WorkStatus.CITIZEN_ACCEPTED,
+  ]) {
+    await assert.rejects(
+      workRequestServices.updateWorkRequestStatusService(
+        "request-1",
+        { status },
+        manager,
+      ),
+      /Only REQUESTED or REJECTED/,
+    );
+  }
+});
+
+test("citizen decline is blocked once the advance is paid", async (context) => {
+  const citizen = viewer("citizen-1", Role.CITIZEN);
+  replaceMethod(context, prisma.workRequest, "findUnique", async () => ({
+    id: "request-1",
+    citizenId: "citizen-1",
+    status: WorkStatus.CITIZEN_ACCEPTED,
+    payments: [{ status: PaymentStatus.PAID, createdAt: new Date() }],
+  }));
+
+  await assert.rejects(
+    workRequestServices.declineWorkRequestService("request-1", citizen),
+    /already been paid/,
+  );
+});
+
+test("citizen decline is blocked while a fresh payment session is open", async (context) => {
+  const citizen = viewer("citizen-1", Role.CITIZEN);
+  replaceMethod(context, prisma.workRequest, "findUnique", async () => ({
+    id: "request-1",
+    citizenId: "citizen-1",
+    status: WorkStatus.CITIZEN_ACCEPTED,
+    payments: [{ status: PaymentStatus.PENDING, createdAt: new Date() }],
+  }));
+
+  await assert.rejects(
+    workRequestServices.declineWorkRequestService("request-1", citizen),
+    /payment session is still open/,
+  );
+});
+
+test("gateway callbacks bypass the browser origin allowlist, other routes do not", async (context) => {
+  const origins = ["http://localhost:3000"];
+  const app = express();
+  app.use(createCorsMiddleware(origins));
+  app.use(enforceAllowedOrigins(origins));
+  app.post("/api/v1/payments/success", (_req, res) => res.status(200).send("ok"));
+  app.post("/api/v1/work-request", (_req, res) => res.status(200).send("ok"));
+  const server = app.listen(0);
+  context.after(() => server.close());
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+  const gatewayOrigin = "https://sandbox.sslcommerz.com";
+
+  const callback = await fetch(`${base}/api/v1/payments/success`, {
+    method: "POST",
+    headers: { Origin: gatewayOrigin },
+  });
+  assert.equal(callback.status, 200);
+
+  const other = await fetch(`${base}/api/v1/work-request`, {
+    method: "POST",
+    headers: { Origin: gatewayOrigin },
+  });
+  assert.equal(other.status, 403);
 });

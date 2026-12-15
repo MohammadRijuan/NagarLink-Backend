@@ -86,6 +86,20 @@ const updateWorkRequestStatus = catchAsync(
   },
 );
 
+const declineWorkRequest = catchAsync(async (req: Request, res: Response) => {
+  const result = await workRequestServices.declineWorkRequestService(
+    req.params.id as string,
+    req.user!,
+  );
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Work request declined",
+    data: result,
+  });
+});
+
 const deleteWorkRequest = catchAsync(async (req: Request, res: Response) => {
   const id = req.params.id as string;
   const user = req.user;
@@ -105,5 +119,6 @@ export const workRequestControllers = {
   getWorkRequestById,
   updateWorkRequest,
   updateWorkRequestStatus,
+  declineWorkRequest,
   deleteWorkRequest,
 };

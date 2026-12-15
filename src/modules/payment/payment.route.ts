@@ -36,6 +36,12 @@ router.patch(
 
 // Retrieve payment
 router.get(
+  "/",
+  auth(Role.CITIZEN, Role.ADMIN, Role.MANAGER),
+  paymentControllers.getAllPayments,
+);
+
+router.get(
   "/:id",
   auth(Role.CITIZEN, Role.ADMIN, Role.MANAGER),
   validateRequest({ params: paymentIdParamsSchema }),

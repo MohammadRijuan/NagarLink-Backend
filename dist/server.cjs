@@ -127,28 +127,41 @@ var parseFrontendOrigins = (frontendUrl, additionalOrigins) => {
   }
   return [...origins];
 };
-var createCorsMiddleware = (allowedOrigins) => cors({
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin)) {
-      callback(null, true);
-      return;
-    }
-    callback(
-      new AppError(import_http_status.default.FORBIDDEN, "Request origin is not allowed.")
-    );
-  },
-  credentials: true,
-  methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
-  allowedHeaders: [
-    "Authorization",
-    "Content-Type",
-    "Accept",
-    "Origin",
-    "X-Requested-With"
-  ],
-  optionsSuccessStatus: 204
-});
+var GATEWAY_CALLBACK_PATHS = /* @__PURE__ */ new Set([
+  "/api/v1/payments/success",
+  "/api/v1/payments/failure",
+  "/api/v1/payments/cancel",
+  "/api/v1/payments/ipn"
+]);
+var isGatewayCallback = (req) => req.method === "POST" && GATEWAY_CALLBACK_PATHS.has(req.path.replace(/\/+$/, ""));
+var createCorsMiddleware = (allowedOrigins) => {
+  const handler = cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(
+        new AppError(import_http_status.default.FORBIDDEN, "Request origin is not allowed.")
+      );
+    },
+    credentials: true,
+    methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
+    allowedHeaders: [
+      "Authorization",
+      "Content-Type",
+      "Accept",
+      "Origin",
+      "X-Requested-With"
+    ],
+    optionsSuccessStatus: 204
+  });
+  return (req, res, next) => isGatewayCallback(req) ? next() : handler(req, res, next);
+};
 var enforceAllowedOrigins = (allowedOrigins) => (req, _res, next) => {
+  if (isGatewayCallback(req)) {
+    return next();
+  }
   const origin = req.get("origin");
   if (origin && !allowedOrigins.includes(origin)) {
     return next(
@@ -1505,11 +1518,191 @@ var globalHandleError = async (err, _req, res, _next) => {
   });
 };
 
+// src/modules/stats/stats.controller.ts
+var import_http_status9 = __toESM(require("http-status"));
+
+// src/modules/stats/stats.service.ts
+var toCounts = (rows) => {
+  const out = {};
+  for (const row of rows) {
+    out[row.status ?? row.role] = row._count._all;
+  }
+  return out;
+};
+var sumPaid = async (where = {}) => {
+  const result = await prisma.payment.aggregate({
+    where: { status: PaymentStatus.PAID, ...where },
+    _sum: { amount: true },
+    _count: { _all: true }
+  });
+  return {
+    totalAdvancePaid: Number(result._sum.amount ?? 0),
+    paidPayments: result._count._all
+  };
+};
+var getDashboardSummaryService = async (user) => {
+  if (user.role === Role.CITIZEN) {
+    const [requests2, assignments2, paid2, feedbackGiven] = await Promise.all([
+      prisma.workRequest.groupBy({
+        by: ["status"],
+        where: { citizenId: user.userId },
+        _count: { _all: true }
+      }),
+      prisma.assignment.groupBy({
+        by: ["status"],
+        where: { citizenId: user.userId },
+        _count: { _all: true }
+      }),
+      sumPaid({ request: { citizenId: user.userId } }),
+      prisma.feedback.count({ where: { citizenId: user.userId } })
+    ]);
+    const completed = await prisma.assignment.count({
+      where: { citizenId: user.userId, status: AssignmentStatus.COMPLETED }
+    });
+    return {
+      role: user.role,
+      requestsByStatus: toCounts(requests2),
+      assignmentsByStatus: toCounts(assignments2),
+      awaitingFeedback: Math.max(completed - feedbackGiven, 0),
+      ...paid2
+    };
+  }
+  if (user.role === Role.STAFF) {
+    const [invitations2, quotations2, assignments2, rating] = await Promise.all([
+      prisma.staffInvitation.groupBy({
+        by: ["status"],
+        where: { staffId: user.userId },
+        _count: { _all: true }
+      }),
+      prisma.quotation.groupBy({
+        by: ["status"],
+        where: { staffId: user.userId },
+        _count: { _all: true }
+      }),
+      prisma.assignment.groupBy({
+        by: ["status"],
+        where: { staffId: user.userId },
+        _count: { _all: true }
+      }),
+      prisma.feedback.aggregate({
+        where: { assignment: { staffId: user.userId } },
+        _avg: { rating: true },
+        _count: { _all: true }
+      })
+    ]);
+    return {
+      role: user.role,
+      invitationsByStatus: toCounts(invitations2),
+      quotationsByStatus: toCounts(quotations2),
+      assignmentsByStatus: toCounts(assignments2),
+      averageRating: rating._avg.rating ? Math.round(rating._avg.rating * 10) / 10 : null,
+      feedbackCount: rating._count._all
+    };
+  }
+  const [
+    requests,
+    quotations,
+    assignments,
+    invitations,
+    pendingApplications,
+    paymentsUnderReview,
+    paid,
+    activeStaff,
+    users
+  ] = await Promise.all([
+    prisma.workRequest.groupBy({ by: ["status"], _count: { _all: true } }),
+    prisma.quotation.groupBy({ by: ["status"], _count: { _all: true } }),
+    prisma.assignment.groupBy({ by: ["status"], _count: { _all: true } }),
+    prisma.staffInvitation.groupBy({ by: ["status"], _count: { _all: true } }),
+    prisma.staffApplication.count({
+      where: { status: StaffApplicationStatus.PENDING }
+    }),
+    prisma.payment.count({
+      where: {
+        status: PaymentStatus.PENDING,
+        gatewayResponse: { path: ["reviewRequired"], equals: true }
+      }
+    }),
+    sumPaid(),
+    prisma.user.count({
+      where: { role: Role.STAFF, isActive: true, isDeleted: false }
+    }),
+    user.role === Role.ADMIN ? prisma.user.groupBy({
+      by: ["role"],
+      where: { isDeleted: false },
+      _count: { _all: true }
+    }) : Promise.resolve(null)
+  ]);
+  return {
+    role: user.role,
+    requestsByStatus: toCounts(requests),
+    quotationsByStatus: toCounts(quotations),
+    assignmentsByStatus: toCounts(assignments),
+    invitationsByStatus: toCounts(invitations),
+    pendingStaffApplications: pendingApplications,
+    paymentsUnderReview,
+    activeStaff,
+    ...paid,
+    ...users ? { usersByRole: toCounts(users) } : {}
+  };
+};
+var getPublicStatsService = async () => {
+  const [completedJobs, activeStaff, departments, citizens, rating] = await Promise.all([
+    prisma.assignment.count({
+      where: { status: AssignmentStatus.COMPLETED }
+    }),
+    prisma.user.count({
+      where: { role: Role.STAFF, isActive: true, isDeleted: false }
+    }),
+    prisma.department.count(),
+    prisma.user.count({
+      where: { role: Role.CITIZEN, isActive: true, isDeleted: false }
+    }),
+    prisma.feedback.aggregate({
+      _avg: { rating: true },
+      _count: { _all: true }
+    })
+  ]);
+  return {
+    completedJobs,
+    activeStaff,
+    departments,
+    citizens,
+    averageRating: rating._avg.rating ? Math.round(rating._avg.rating * 10) / 10 : null,
+    reviews: rating._count._all
+  };
+};
+var statsServices = {
+  getDashboardSummaryService,
+  getPublicStatsService
+};
+
+// src/modules/stats/stats.controller.ts
+var getDashboardSummary = catchAsync(async (req, res) => {
+  const result = await statsServices.getDashboardSummaryService(req.user);
+  sendResponse(res, {
+    statusCode: import_http_status9.default.OK,
+    success: true,
+    message: "Dashboard summary retrieved successfully",
+    data: result
+  });
+});
+var getPublicStats = catchAsync(async (_req, res) => {
+  const result = await statsServices.getPublicStatsService();
+  sendResponse(res, {
+    statusCode: import_http_status9.default.OK,
+    success: true,
+    message: "Public statistics retrieved successfully",
+    data: result
+  });
+});
+var statsControllers = { getDashboardSummary, getPublicStats };
+
 // src/modules/user/user.route.ts
 var import_express2 = require("express");
 
 // src/modules/user/user.service.ts
-var import_http_status9 = __toESM(require("http-status"));
+var import_http_status10 = __toESM(require("http-status"));
 var getAllUserService = async (query) => {
   const limit = query.limit ? Number(query.limit) : 10;
   const page = query.page ? Number(query.page) : 1;
@@ -1540,6 +1733,7 @@ var getAllUserService = async (query) => {
       ]
     });
   }
+  andConditions.push({ isDeleted: false });
   const users = await prisma.user.findMany({
     where: {
       AND: andConditions
@@ -1570,45 +1764,33 @@ var getUserByIdService = async (userId) => {
   const user = await prisma.user.findUnique({
     where: {
       id: userId
+    },
+    omit: {
+      password: true
     }
   });
   if (!user) {
-    throw new AppError(import_http_status9.default.NOT_FOUND, "User not found");
-  }
-  if (user.isDeleted || !user.isActive) {
-    throw new AppError(import_http_status9.default.FORBIDDEN, "User is inactive or deleted");
-  }
-  if (user.role === "CITIZEN") {
-    throw new AppError(
-      import_http_status9.default.FORBIDDEN,
-      "You are not allowed to access this information"
-    );
-  }
-  if (user.role === "MANAGER") {
-    throw new AppError(
-      import_http_status9.default.FORBIDDEN,
-      "You are not allowed to access this information"
-    );
-  }
-  if (user.role === "STAFF") {
-    throw new AppError(
-      import_http_status9.default.FORBIDDEN,
-      "You are not allowed to access this information"
-    );
+    throw new AppError(import_http_status10.default.NOT_FOUND, "User not found");
   }
   return user;
 };
-var updateUserByIdService = async (userId, payload) => {
+var updateUserByIdService = async (userId, payload, actorId) => {
   const User = await prisma.user.findUnique({
     where: {
       id: userId
     }
   });
   if (!User) {
-    throw new AppError(import_http_status9.default.NOT_FOUND, "User not found");
+    throw new AppError(import_http_status10.default.NOT_FOUND, "User not found");
   }
   if (User.isDeleted) {
-    throw new AppError(import_http_status9.default.FORBIDDEN, "User is deleted");
+    throw new AppError(import_http_status10.default.FORBIDDEN, "User is deleted");
+  }
+  if (actorId === userId && (payload.isActive === false || payload.role !== void 0 && payload.role !== User.role)) {
+    throw new AppError(
+      import_http_status10.default.BAD_REQUEST,
+      "You cannot deactivate or change the role of your own account"
+    );
   }
   const updatedUser = await prisma.user.update({
     where: {
@@ -1621,24 +1803,37 @@ var updateUserByIdService = async (userId, payload) => {
   });
   return updatedUser;
 };
-var deleteUserByIdService = async (userId) => {
+var deleteUserByIdService = async (userId, actorId) => {
   const User = await prisma.user.findUnique({
     where: {
       id: userId
     }
   });
   if (!User) {
-    throw new AppError(import_http_status9.default.NOT_FOUND, "User not found");
+    throw new AppError(import_http_status10.default.NOT_FOUND, "User not found");
   }
   if (User.isDeleted) {
-    throw new AppError(import_http_status9.default.FORBIDDEN, "User is deleted");
+    throw new AppError(import_http_status10.default.FORBIDDEN, "User is deleted");
   }
-  const deleteUser = await prisma.user.delete({
+  if (actorId === userId) {
+    throw new AppError(
+      import_http_status10.default.BAD_REQUEST,
+      "You cannot delete your own account"
+    );
+  }
+  return prisma.user.update({
     where: {
       id: userId
+    },
+    data: {
+      isDeleted: true,
+      isActive: false,
+      deletedAt: /* @__PURE__ */ new Date()
+    },
+    omit: {
+      password: true
     }
   });
-  return deleteUser;
 };
 var getAllStaffsService = async (query) => {
   const limit = query.limit ? Number(query.limit) : 10;
@@ -1673,7 +1868,8 @@ var getAllStaffsService = async (query) => {
   const users = await prisma.user.findMany({
     where: {
       AND: andConditions,
-      role: Role.STAFF
+      role: Role.STAFF,
+      isDeleted: false
     },
     take: limit,
     skip,
@@ -1685,7 +1881,8 @@ var getAllStaffsService = async (query) => {
   const total = await prisma.user.count({
     where: {
       AND: andConditions,
-      role: Role.STAFF
+      role: Role.STAFF,
+      isDeleted: false
     }
   });
   return {
@@ -1707,11 +1904,11 @@ var userServices = {
 };
 
 // src/modules/user/user.controller.ts
-var import_http_status10 = __toESM(require("http-status"));
+var import_http_status11 = __toESM(require("http-status"));
 var getAllUsers = catchAsync(async (req, res) => {
   const { data, meta } = await userServices.getAllUserService(req.query);
   sendResponse(res, {
-    statusCode: import_http_status10.default.OK,
+    statusCode: import_http_status11.default.OK,
     success: true,
     message: "All user retrieved successfully",
     data,
@@ -1722,7 +1919,7 @@ var getUserById = catchAsync(async (req, res) => {
   const id = req.params.id;
   const result = await userServices.getUserByIdService(id);
   sendResponse(res, {
-    statusCode: import_http_status10.default.OK,
+    statusCode: import_http_status11.default.OK,
     success: true,
     message: "User data retrieved successfully",
     data: result
@@ -1731,9 +1928,13 @@ var getUserById = catchAsync(async (req, res) => {
 var updateUserById = catchAsync(async (req, res) => {
   const id = req.params.id;
   const payload = req.body;
-  const result = await userServices.updateUserByIdService(id, payload);
+  const result = await userServices.updateUserByIdService(
+    id,
+    payload,
+    req.user?.userId
+  );
   sendResponse(res, {
-    statusCode: import_http_status10.default.OK,
+    statusCode: import_http_status11.default.OK,
     success: true,
     message: "User updated successfully",
     data: result
@@ -1741,9 +1942,9 @@ var updateUserById = catchAsync(async (req, res) => {
 });
 var deleteUserById = catchAsync(async (req, res) => {
   const id = req?.params.id;
-  await userServices.deleteUserByIdService(id);
+  await userServices.deleteUserByIdService(id, req.user?.userId);
   sendResponse(res, {
-    statusCode: import_http_status10.default.OK,
+    statusCode: import_http_status11.default.OK,
     success: true,
     message: "User deleted successfully",
     data: null
@@ -1752,7 +1953,7 @@ var deleteUserById = catchAsync(async (req, res) => {
 var getAllStaffs = catchAsync(async (req, res) => {
   const { data, meta } = await userServices.getAllStaffsService(req.query);
   sendResponse(res, {
-    statusCode: import_http_status10.default.OK,
+    statusCode: import_http_status11.default.OK,
     success: true,
     message: "All staff retrieved successfully",
     data,
@@ -1784,6 +1985,11 @@ var updateUserSchema = import_zod2.z.object({
 var router2 = (0, import_express2.Router)();
 router2.get("/", auth(Role.ADMIN), userControllers.getAllUsers);
 router2.get(
+  "/me/dashboard",
+  auth(Role.ADMIN, Role.MANAGER, Role.STAFF, Role.CITIZEN),
+  statsControllers.getDashboardSummary
+);
+router2.get(
   "/all-staffs",
   auth(Role.ADMIN, Role.MANAGER),
   userControllers.getAllStaffs
@@ -1812,10 +2018,10 @@ var userRoutes = router2;
 var import_express3 = require("express");
 
 // src/modules/department/department.controller.ts
-var import_http_status12 = __toESM(require("http-status"));
+var import_http_status13 = __toESM(require("http-status"));
 
 // src/modules/department/department.service.ts
-var import_http_status11 = __toESM(require("http-status"));
+var import_http_status12 = __toESM(require("http-status"));
 var createDepartmentService = async (payload) => {
   const name = payload.name.trim();
   const existingDepartment = await prisma.department.findFirst({
@@ -1827,7 +2033,7 @@ var createDepartmentService = async (payload) => {
     }
   });
   if (existingDepartment) {
-    throw new AppError(import_http_status11.default.CONFLICT, "Department already exists");
+    throw new AppError(import_http_status12.default.CONFLICT, "Department already exists");
   }
   const department = await prisma.department.create({
     data: {
@@ -1854,7 +2060,7 @@ var getDepartmentByIdService = async (departmentId) => {
     }
   });
   if (!department) {
-    throw new AppError(import_http_status11.default.NOT_FOUND, "Department does not exist");
+    throw new AppError(import_http_status12.default.NOT_FOUND, "Department does not exist");
   }
   return department;
 };
@@ -1865,12 +2071,12 @@ var updateDepartmentByIdService = async (payload, departmentId) => {
     }
   });
   if (!isDepartment) {
-    throw new AppError(import_http_status11.default.NOT_FOUND, "Department does not exist");
+    throw new AppError(import_http_status12.default.NOT_FOUND, "Department does not exist");
   }
   const newName = payload.name.trim();
   if (isDepartment.name.toLowerCase() === newName.toLowerCase()) {
     throw new AppError(
-      import_http_status11.default.BAD_REQUEST,
+      import_http_status12.default.BAD_REQUEST,
       "Department name is already up to date"
     );
   }
@@ -1887,7 +2093,7 @@ var updateDepartmentByIdService = async (payload, departmentId) => {
   });
   if (existingDepartment) {
     throw new AppError(
-      import_http_status11.default.CONFLICT,
+      import_http_status12.default.CONFLICT,
       "This department name already exists"
     );
   }
@@ -1908,7 +2114,7 @@ var deleteDepartmentByIdService = async (departmentId) => {
     }
   });
   if (!department) {
-    throw new AppError(import_http_status11.default.NOT_FOUND, "Department does not exist");
+    throw new AppError(import_http_status12.default.NOT_FOUND, "Department does not exist");
   }
   const deletedDepartment = await prisma.department.delete({
     where: {
@@ -1930,7 +2136,7 @@ var createDepartment = catchAsync(async (req, res) => {
   const payload = req.body;
   const result = await departmentServices.createDepartmentService(payload);
   sendResponse(res, {
-    statusCode: import_http_status12.default.OK,
+    statusCode: import_http_status13.default.OK,
     success: true,
     message: "Created a new department successfully",
     data: result
@@ -1939,7 +2145,7 @@ var createDepartment = catchAsync(async (req, res) => {
 var getAllDepartments = catchAsync(async (req, res) => {
   const result = await departmentServices.getAllDepartmentService();
   sendResponse(res, {
-    statusCode: import_http_status12.default.OK,
+    statusCode: import_http_status13.default.OK,
     success: true,
     message: "All Department retrieved successfully",
     data: result
@@ -1951,7 +2157,7 @@ var getDepartmentById = catchAsync(async (req, res) => {
     id
   );
   sendResponse(res, {
-    statusCode: import_http_status12.default.OK,
+    statusCode: import_http_status13.default.OK,
     success: true,
     message: "department retrieved successfully",
     data: result
@@ -1965,7 +2171,7 @@ var updateDepartment = catchAsync(async (req, res) => {
     id
   );
   sendResponse(res, {
-    statusCode: import_http_status12.default.OK,
+    statusCode: import_http_status13.default.OK,
     success: true,
     message: "Deprtment data updated successfully",
     data: result
@@ -1977,7 +2183,7 @@ var deleteDepartment = catchAsync(async (req, res) => {
     id
   );
   sendResponse(res, {
-    statusCode: import_http_status12.default.OK,
+    statusCode: import_http_status13.default.OK,
     success: true,
     message: "department deleted successfully",
     data: result
@@ -2007,6 +2213,7 @@ router3.post(
   validateRequest({ body: createDepartmentSchema }),
   departmentControllers.createDepartment
 );
+router3.get("/public-stats", statsControllers.getPublicStats);
 router3.get(
   "/",
   auth(Role.ADMIN, Role.MANAGER, Role.CITIZEN),
@@ -2039,10 +2246,10 @@ var departmentRoutes = router3;
 var import_express4 = require("express");
 
 // src/modules/category/category.controller.ts
-var import_http_status14 = __toESM(require("http-status"));
+var import_http_status15 = __toESM(require("http-status"));
 
 // src/modules/category/category.service.ts
-var import_http_status13 = __toESM(require("http-status"));
+var import_http_status14 = __toESM(require("http-status"));
 var createCategoryService = async (payload) => {
   const categoryName = payload.name.trim().toLowerCase();
   const isExistCategory = await prisma.category.findFirst({
@@ -2053,7 +2260,7 @@ var createCategoryService = async (payload) => {
   });
   if (isExistCategory) {
     throw new AppError(
-      import_http_status13.default.CONFLICT,
+      import_http_status14.default.CONFLICT,
       "Category already exists in this department"
     );
   }
@@ -2096,7 +2303,7 @@ var getCategoriesByDepartmentService = async (departmentId) => {
     }
   });
   if (!department) {
-    throw new AppError(import_http_status13.default.NOT_FOUND, "Department does not exist");
+    throw new AppError(import_http_status14.default.NOT_FOUND, "Department does not exist");
   }
   return department;
 };
@@ -2113,7 +2320,7 @@ var getCategoryByIdService = async (categoryId) => {
     }
   });
   if (!isCategory) {
-    throw new AppError(import_http_status13.default.NOT_FOUND, "Category not exist");
+    throw new AppError(import_http_status14.default.NOT_FOUND, "Category not exist");
   }
   return isCategory;
 };
@@ -2126,12 +2333,12 @@ var updateCategoryService = async (categoryId, payload) => {
   });
   if (!isExistCategory) {
     throw new AppError(
-      import_http_status13.default.NOT_FOUND,
+      import_http_status14.default.NOT_FOUND,
       "Category does not exists "
     );
   }
   if (isExistCategory.name.toLowerCase() === categoryName) {
-    throw new AppError(import_http_status13.default.CONFLICT, "Your current category is same as updated one");
+    throw new AppError(import_http_status14.default.CONFLICT, "Your current category is same as updated one");
   }
   const updatedCategory = await prisma.category.update({
     where: {
@@ -2158,7 +2365,7 @@ var deleteCategoryService = async (categoryId) => {
   });
   if (!isExistCategory) {
     throw new AppError(
-      import_http_status13.default.NOT_FOUND,
+      import_http_status14.default.NOT_FOUND,
       "Category does not exists "
     );
   }
@@ -2182,7 +2389,7 @@ var categoryServices = {
 var createCategory = catchAsync(async (req, res) => {
   const result = await categoryServices.createCategoryService(req.body);
   sendResponse(res, {
-    statusCode: import_http_status14.default.CREATED,
+    statusCode: import_http_status15.default.CREATED,
     success: true,
     message: "Category created successfully",
     data: result
@@ -2191,7 +2398,7 @@ var createCategory = catchAsync(async (req, res) => {
 var getAllCategories = catchAsync(async (req, res) => {
   const result = await categoryServices.getAllCategoriesService();
   sendResponse(res, {
-    statusCode: import_http_status14.default.OK,
+    statusCode: import_http_status15.default.OK,
     success: true,
     message: "Categories retrieved successfully",
     data: result
@@ -2201,7 +2408,7 @@ var getCategoriesByDepartment = catchAsync(async (req, res) => {
   const { departmentId } = req.params;
   const result = await categoryServices.getCategoriesByDepartmentService(departmentId);
   sendResponse(res, {
-    statusCode: import_http_status14.default.OK,
+    statusCode: import_http_status15.default.OK,
     success: true,
     message: "Department categories retrieved successfully",
     data: result
@@ -2211,7 +2418,7 @@ var getCategoryById = catchAsync(async (req, res) => {
   const { id } = req.params;
   const result = await categoryServices.getCategoryByIdService(id);
   sendResponse(res, {
-    statusCode: import_http_status14.default.OK,
+    statusCode: import_http_status15.default.OK,
     success: true,
     message: "Category retrieved successfully",
     data: result
@@ -2221,7 +2428,7 @@ var updateCategory = catchAsync(async (req, res) => {
   const { id } = req.params;
   const result = await categoryServices.updateCategoryService(id, req.body);
   sendResponse(res, {
-    statusCode: import_http_status14.default.OK,
+    statusCode: import_http_status15.default.OK,
     success: true,
     message: "Category updated successfully",
     data: result
@@ -2231,7 +2438,7 @@ var deleteCategory = catchAsync(async (req, res) => {
   const { id } = req.params;
   const result = await categoryServices.deleteCategoryService(id);
   sendResponse(res, {
-    statusCode: import_http_status14.default.OK,
+    statusCode: import_http_status15.default.OK,
     success: true,
     message: "Category deleted successfully",
     data: result
@@ -2302,19 +2509,19 @@ var categoryRoutes = router4;
 var import_express5 = __toESM(require("express"));
 
 // src/modules/staffApplication/staffApplication.controller.ts
-var import_http_status16 = __toESM(require("http-status"));
+var import_http_status17 = __toESM(require("http-status"));
 
 // src/modules/staffApplication/staffApplication.service.ts
-var import_http_status15 = __toESM(require("http-status"));
+var import_http_status16 = __toESM(require("http-status"));
 var createStaffApplicationService = async (payload, user) => {
   const existingApplication = await prisma.staffApplication.findUnique({
     where: {
       applicantId: user.userId
     }
   });
-  if (existingApplication) {
+  if (existingApplication && existingApplication.status !== StaffApplicationStatus.REJECTED) {
     throw new AppError(
-      import_http_status15.default.CONFLICT,
+      import_http_status16.default.CONFLICT,
       "You have already submitted a staff application"
     );
   }
@@ -2330,6 +2537,29 @@ var createStaffApplicationService = async (payload, user) => {
         postalCode: payload.postalCode
       }
     });
+    if (existingApplication) {
+      return await tx.staffApplication.update({
+        where: { id: existingApplication.id },
+        data: {
+          experience: payload.experience,
+          experienceDetails: payload.experienceDetails,
+          status: StaffApplicationStatus.PENDING
+        },
+        include: {
+          applicant: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              division: true,
+              district: true,
+              address: true,
+              postalCode: true
+            }
+          }
+        }
+      });
+    }
     return await tx.staffApplication.create({
       data: {
         experience: payload.experience,
@@ -2450,7 +2680,7 @@ var getStaffApplicationByIdService = async (id) => {
     }
   });
   if (!result) {
-    throw new AppError(import_http_status15.default.NOT_FOUND, "Staff application not found");
+    throw new AppError(import_http_status16.default.NOT_FOUND, "Staff application not found");
   }
   return result;
 };
@@ -2461,11 +2691,11 @@ var updateStaffApplicationService = async (id, payload) => {
     }
   });
   if (!isExist) {
-    throw new AppError(import_http_status15.default.NOT_FOUND, "Staff application not found");
+    throw new AppError(import_http_status16.default.NOT_FOUND, "Staff application not found");
   }
   if (isExist.status !== StaffApplicationStatus.PENDING) {
     throw new AppError(
-      import_http_status15.default.BAD_REQUEST,
+      import_http_status16.default.BAD_REQUEST,
       "This application has already been reviewed"
     );
   }
@@ -2525,7 +2755,7 @@ var deleteStaffApplicationService = async (id) => {
     }
   });
   if (!isExist) {
-    throw new AppError(import_http_status15.default.NOT_FOUND, "Staff application not found");
+    throw new AppError(import_http_status16.default.NOT_FOUND, "Staff application not found");
   }
   const result = await prisma.staffApplication.delete({
     where: {
@@ -2559,7 +2789,7 @@ var createStaffApplication = catchAsync(
       user
     );
     sendResponse(res, {
-      statusCode: import_http_status16.default.OK,
+      statusCode: import_http_status17.default.OK,
       success: true,
       message: "Staff application form submitted successfully",
       data: result
@@ -2570,7 +2800,7 @@ var getAllStaffApplications = catchAsync(
   async (req, res) => {
     const { data, meta } = await staffApplicationServices.getAllStaffApplicationsService(req.query);
     sendResponse(res, {
-      statusCode: import_http_status16.default.OK,
+      statusCode: import_http_status17.default.OK,
       success: true,
       message: "All Staff application retrieved successfully",
       data,
@@ -2583,7 +2813,7 @@ var getStaffApplicationById = catchAsync(
     const id = req.params.id;
     const result = await staffApplicationServices.getStaffApplicationByIdService(id);
     sendResponse(res, {
-      statusCode: import_http_status16.default.OK,
+      statusCode: import_http_status17.default.OK,
       success: true,
       message: "Desitre Staff application retrieved successfully",
       data: result
@@ -2596,7 +2826,7 @@ var updateStaffApplication = catchAsync(
     const payload = req.body;
     const result = await staffApplicationServices.updateStaffApplicationService(id, payload);
     sendResponse(res, {
-      statusCode: import_http_status16.default.OK,
+      statusCode: import_http_status17.default.OK,
       success: true,
       message: "Staff application status updated successfully",
       data: result
@@ -2608,7 +2838,7 @@ var deleteStaffApplication = catchAsync(
     const id = req.params.id;
     const result = await staffApplicationServices.deleteStaffApplicationService(id);
     sendResponse(res, {
-      statusCode: import_http_status16.default.OK,
+      statusCode: import_http_status17.default.OK,
       success: true,
       message: " Staff application deleted successfully",
       data: result
@@ -2678,10 +2908,10 @@ var staffApplicationRoutes = router5;
 var import_express6 = __toESM(require("express"));
 
 // src/modules/staffManagement/staffManagement.controller.ts
-var import_http_status18 = __toESM(require("http-status"));
+var import_http_status19 = __toESM(require("http-status"));
 
 // src/modules/staffManagement/staffManagement.service.ts
-var import_http_status17 = __toESM(require("http-status"));
+var import_http_status18 = __toESM(require("http-status"));
 var getAllStaffService = async (query) => {
   const limit = query.limit ? Number(query.limit) : 10;
   const page = query.page ? Number(query.page) : 1;
@@ -2690,7 +2920,8 @@ var getAllStaffService = async (query) => {
   const sortOrder = query.sortOrder ? query.sortOrder : "desc";
   const andConditions = [];
   andConditions.push({
-    role: Role.STAFF
+    role: Role.STAFF,
+    isDeleted: false
   });
   if (query.searchTerm) {
     andConditions.push({
@@ -2769,7 +3000,7 @@ var getStaffByIdService = async (id) => {
   });
   if (!staff) {
     throw new AppError(
-      import_http_status17.default.NOT_FOUND,
+      import_http_status18.default.NOT_FOUND,
       "Staff not found"
     );
   }
@@ -2779,24 +3010,30 @@ var deleteStaffService = async (id) => {
   const isExist = await prisma.user.findFirst({
     where: {
       id,
-      role: Role.STAFF
+      role: Role.STAFF,
+      isDeleted: false
     }
   });
   if (!isExist) {
-    throw new AppError(
-      import_http_status17.default.NOT_FOUND,
-      "Staff not found"
-    );
+    throw new AppError(import_http_status18.default.NOT_FOUND, "Staff not found");
   }
-  const result = await prisma.user.delete({
+  const activeWork = await prisma.assignment.count({
     where: {
-      id
-    },
-    omit: {
-      password: true
+      staffId: id,
+      status: { in: ["ONGOING", "COMPLETION_SUBMITTED"] }
     }
   });
-  return result;
+  if (activeWork > 0) {
+    throw new AppError(
+      import_http_status18.default.CONFLICT,
+      "This staff member has ongoing assignments and cannot be removed yet"
+    );
+  }
+  return prisma.user.update({
+    where: { id },
+    data: { isDeleted: true, isActive: false, deletedAt: /* @__PURE__ */ new Date() },
+    omit: { password: true }
+  });
 };
 var staffServices = {
   getAllStaffService,
@@ -2808,7 +3045,7 @@ var staffServices = {
 var getAllStaff = catchAsync(async (req, res) => {
   const { data, meta } = await staffServices.getAllStaffService(req.query);
   sendResponse(res, {
-    statusCode: import_http_status18.default.OK,
+    statusCode: import_http_status19.default.OK,
     success: true,
     message: "User data retrieved successfully",
     data,
@@ -2819,7 +3056,7 @@ var getStaffById = catchAsync(async (req, res) => {
   const staffId = req.params.id;
   const result = await staffServices.getStaffByIdService(staffId);
   sendResponse(res, {
-    statusCode: import_http_status18.default.OK,
+    statusCode: import_http_status19.default.OK,
     success: true,
     message: "User data retrieved successfully",
     data: result
@@ -2829,7 +3066,7 @@ var deleteStaff = catchAsync(async (req, res) => {
   const staffId = req.params.id;
   const result = await staffServices.deleteStaffService(staffId);
   sendResponse(res, {
-    statusCode: import_http_status18.default.OK,
+    statusCode: import_http_status19.default.OK,
     success: true,
     message: "Staff deleted successfully",
     data: result
@@ -2870,10 +3107,10 @@ var staffRoutes = router6;
 var import_express7 = __toESM(require("express"));
 
 // src/modules/staffCategory/staffCategory.controller.ts
-var import_http_status20 = __toESM(require("http-status"));
+var import_http_status21 = __toESM(require("http-status"));
 
 // src/modules/staffCategory/staffCategory.service.ts
-var import_http_status19 = __toESM(require("http-status"));
+var import_http_status20 = __toESM(require("http-status"));
 var assignCategoriesToStaffService = async (staffId, payload) => {
   const isStaffExist = await prisma.user.findFirst({
     where: {
@@ -2882,11 +3119,11 @@ var assignCategoriesToStaffService = async (staffId, payload) => {
     }
   });
   if (!isStaffExist) {
-    throw new AppError(import_http_status19.default.NOT_FOUND, "Staff not found");
+    throw new AppError(import_http_status20.default.NOT_FOUND, "Staff not found");
   }
   if (!payload.categoryIds.length) {
     throw new AppError(
-      import_http_status19.default.BAD_REQUEST,
+      import_http_status20.default.BAD_REQUEST,
       "Please provide at least one category"
     );
   }
@@ -2900,7 +3137,7 @@ var assignCategoriesToStaffService = async (staffId, payload) => {
   });
   if (categories.length !== categoryIds.length) {
     throw new AppError(
-      import_http_status19.default.NOT_FOUND,
+      import_http_status20.default.NOT_FOUND,
       "One or more categories not found"
     );
   }
@@ -2919,7 +3156,7 @@ var assignCategoriesToStaffService = async (staffId, payload) => {
     const isAlreadyUpdated = existingCategoryIds.length === categoryIds.length && categoryIds.every((id) => existingCategoryIds.includes(id));
     if (isAlreadyUpdated) {
       throw new AppError(
-        import_http_status19.default.BAD_REQUEST,
+        import_http_status20.default.BAD_REQUEST,
         "Categories are already up to date"
       );
     }
@@ -2988,7 +3225,7 @@ var getStaffCategoriesService = async (staffId) => {
     }
   });
   if (!isStaffExist) {
-    throw new AppError(import_http_status19.default.NOT_FOUND, "Staff not found");
+    throw new AppError(import_http_status20.default.NOT_FOUND, "Staff not found");
   }
   const result = await prisma.staffCategory.findMany({
     where: {
@@ -3035,7 +3272,7 @@ var removeStaffCategoryService = async (staffId, categoryId) => {
     }
   });
   if (!isStaffExist) {
-    throw new AppError(import_http_status19.default.NOT_FOUND, "Staff not found");
+    throw new AppError(import_http_status20.default.NOT_FOUND, "Staff not found");
   }
   const isCategoryAssigned = await prisma.staffCategory.findFirst({
     where: {
@@ -3045,7 +3282,7 @@ var removeStaffCategoryService = async (staffId, categoryId) => {
   });
   if (!isCategoryAssigned) {
     throw new AppError(
-      import_http_status19.default.NOT_FOUND,
+      import_http_status20.default.NOT_FOUND,
       "This category is not assigned to this staff"
     );
   }
@@ -3076,7 +3313,7 @@ var assignCategoriesToStaff = catchAsync(
       payload
     );
     sendResponse(res, {
-      statusCode: import_http_status20.default.CREATED,
+      statusCode: import_http_status21.default.CREATED,
       success: true,
       message: "Categories assigned to staff successfully",
       data: result
@@ -3090,7 +3327,7 @@ var getStaffCategories = catchAsync(
       staffId
     );
     sendResponse(res, {
-      statusCode: import_http_status20.default.OK,
+      statusCode: import_http_status21.default.OK,
       success: true,
       message: "Staff categories retrieved successfully",
       data: result
@@ -3106,7 +3343,7 @@ var removeStaffCategory = catchAsync(
       categoryId
     );
     sendResponse(res, {
-      statusCode: import_http_status20.default.OK,
+      statusCode: import_http_status21.default.OK,
       success: true,
       message: "Staff's category removed successfully",
       data: result
@@ -3161,10 +3398,10 @@ var staffCategoryRoutes = router7;
 var import_express8 = __toESM(require("express"));
 
 // src/modules/quotation/quotation.controller.ts
-var import_http_status22 = __toESM(require("http-status"));
+var import_http_status23 = __toESM(require("http-status"));
 
 // src/modules/quotation/quotation.service.ts
-var import_http_status21 = __toESM(require("http-status"));
+var import_http_status22 = __toESM(require("http-status"));
 
 // src/utils/contactPrivacy.ts
 var omitPhone = (contact) => {
@@ -3258,13 +3495,13 @@ var createQuotationService = async (payload, user) => {
   });
   if (!request) {
     throw new AppError(
-      import_http_status21.default.NOT_FOUND,
+      import_http_status22.default.NOT_FOUND,
       "Work request not found"
     );
   }
   if (request.status !== WorkStatus.REQUESTED) {
     throw new AppError(
-      import_http_status21.default.BAD_REQUEST,
+      import_http_status22.default.BAD_REQUEST,
       "Quotations can only be submitted for work requests in REQUESTED status"
     );
   }
@@ -3278,13 +3515,13 @@ var createQuotationService = async (payload, user) => {
   });
   if (!invitation) {
     throw new AppError(
-      import_http_status21.default.FORBIDDEN,
+      import_http_status22.default.FORBIDDEN,
       "You do not have an invitation for this work request"
     );
   }
   if (invitation.status !== InvitationStatus.ACCEPTED) {
     throw new AppError(
-      import_http_status21.default.BAD_REQUEST,
+      import_http_status22.default.BAD_REQUEST,
       "You must accept the invitation before submitting a quotation"
     );
   }
@@ -3296,7 +3533,7 @@ var createQuotationService = async (payload, user) => {
   });
   if (existingQuotation) {
     throw new AppError(
-      import_http_status21.default.CONFLICT,
+      import_http_status22.default.CONFLICT,
       "You have already submitted a quotation for this request"
     );
   }
@@ -3445,13 +3682,13 @@ var getQuotationByIdService = async (id, user) => {
   });
   if (!quotation) {
     throw new AppError(
-      import_http_status21.default.NOT_FOUND,
+      import_http_status22.default.NOT_FOUND,
       "Quotation not found"
     );
   }
   if (user.role === Role.STAFF && quotation.staffId !== user.userId) {
     throw new AppError(
-      import_http_status21.default.FORBIDDEN,
+      import_http_status22.default.FORBIDDEN,
       "You are not allowed to access this quotation"
     );
   }
@@ -3466,25 +3703,25 @@ var updateQuotationService = async (id, payload, user) => {
   });
   if (!quotation) {
     throw new AppError(
-      import_http_status21.default.NOT_FOUND,
+      import_http_status22.default.NOT_FOUND,
       "Quotation not found or you are not its owner"
     );
   }
   if (quotation.status !== QuotationStatus.PENDING) {
     throw new AppError(
-      import_http_status21.default.BAD_REQUEST,
+      import_http_status22.default.BAD_REQUEST,
       "Only pending quotations can be updated"
     );
   }
   if (payload.status !== void 0) {
     throw new AppError(
-      import_http_status21.default.BAD_REQUEST,
+      import_http_status22.default.BAD_REQUEST,
       "Staff cannot update quotation status"
     );
   }
   if (payload.proposedFee === void 0) {
     throw new AppError(
-      import_http_status21.default.BAD_REQUEST,
+      import_http_status22.default.BAD_REQUEST,
       "Proposed fee is required"
     );
   }
@@ -3506,14 +3743,24 @@ var updateQuotationStatusService = async (id, payload, user) => {
   });
   if (!quotation) {
     throw new AppError(
-      import_http_status21.default.NOT_FOUND,
+      import_http_status22.default.NOT_FOUND,
       "Quotation not found"
     );
   }
   if (quotation.status !== QuotationStatus.PENDING) {
     throw new AppError(
-      import_http_status21.default.BAD_REQUEST,
+      import_http_status22.default.BAD_REQUEST,
       "Only pending quotations can be reviewed"
+    );
+  }
+  const parentRequest = await prisma.workRequest.findUnique({
+    where: { id: quotation.requestId },
+    select: { status: true, selectedQuotationId: true }
+  });
+  if (!parentRequest || parentRequest.status !== WorkStatus.REQUESTED || parentRequest.selectedQuotationId) {
+    throw new AppError(
+      import_http_status22.default.BAD_REQUEST,
+      "This work request is no longer open for quotation review"
     );
   }
   const statusUpdate = await prisma.quotation.updateMany({
@@ -3527,7 +3774,7 @@ var updateQuotationStatusService = async (id, payload, user) => {
   });
   if (statusUpdate.count !== 1) {
     throw new AppError(
-      import_http_status21.default.CONFLICT,
+      import_http_status22.default.CONFLICT,
       "This quotation has already been reviewed or selected"
     );
   }
@@ -3559,13 +3806,13 @@ var deleteQuotationService = async (id, user) => {
   });
   if (!quotation) {
     throw new AppError(
-      import_http_status21.default.NOT_FOUND,
+      import_http_status22.default.NOT_FOUND,
       "Quotation not found"
     );
   }
   if (quotation.status !== QuotationStatus.PENDING) {
     throw new AppError(
-      import_http_status21.default.BAD_REQUEST,
+      import_http_status22.default.BAD_REQUEST,
       "Only pending quotations can be deleted"
     );
   }
@@ -3592,31 +3839,31 @@ var selectQuotationService = async (payload, user) => {
   });
   if (!quotation) {
     throw new AppError(
-      import_http_status21.default.NOT_FOUND,
+      import_http_status22.default.NOT_FOUND,
       "Quotation not found"
     );
   }
   if (quotation.request.citizenId !== user.userId) {
     throw new AppError(
-      import_http_status21.default.FORBIDDEN,
+      import_http_status22.default.FORBIDDEN,
       "You are not allowed to select this quotation"
     );
   }
   if (quotation.status !== QuotationStatus.APPROVED) {
     throw new AppError(
-      import_http_status21.default.BAD_REQUEST,
+      import_http_status22.default.BAD_REQUEST,
       "This quotation has not been approved for selection"
     );
   }
   if (quotation.request.selectedQuotationId) {
     throw new AppError(
-      import_http_status21.default.CONFLICT,
+      import_http_status22.default.CONFLICT,
       "A quotation has already been selected"
     );
   }
   if (quotation.request.status !== WorkStatus.REQUESTED) {
     throw new AppError(
-      import_http_status21.default.BAD_REQUEST,
+      import_http_status22.default.BAD_REQUEST,
       "This work request is not ready for quotation selection"
     );
   }
@@ -3635,7 +3882,7 @@ var selectQuotationService = async (payload, user) => {
     });
     if (requestUpdate.count === 0) {
       throw new AppError(
-        import_http_status21.default.CONFLICT,
+        import_http_status22.default.CONFLICT,
         "A quotation has already been selected or the request has changed"
       );
     }
@@ -3650,7 +3897,7 @@ var selectQuotationService = async (payload, user) => {
     });
     if (selectedUpdate.count !== 1) {
       throw new AppError(
-        import_http_status21.default.CONFLICT,
+        import_http_status22.default.CONFLICT,
         "This quotation is no longer available for selection"
       );
     }
@@ -3709,7 +3956,7 @@ var createQuotation = catchAsync(
       user
     );
     sendResponse(res, {
-      statusCode: import_http_status22.default.CREATED,
+      statusCode: import_http_status23.default.CREATED,
       success: true,
       message: "Quotation created successfully",
       data: result
@@ -3721,7 +3968,7 @@ var getAllQuotations = catchAsync(
     const query = req.query;
     const result = await quotationServices.getAllQuotationsService(query);
     sendResponse(res, {
-      statusCode: import_http_status22.default.OK,
+      statusCode: import_http_status23.default.OK,
       success: true,
       message: "Quotations retrieved successfully",
       data: result
@@ -3735,7 +3982,7 @@ var getMyQuotations = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status22.default.OK,
+      statusCode: import_http_status23.default.OK,
       success: true,
       message: "Staff quotations retrieved successfully",
       data,
@@ -3751,7 +3998,7 @@ var getQuotationById = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status22.default.OK,
+      statusCode: import_http_status23.default.OK,
       success: true,
       message: "Quotation retrieved successfully",
       data: result
@@ -3768,7 +4015,7 @@ var updateQuotation = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status22.default.OK,
+      statusCode: import_http_status23.default.OK,
       success: true,
       message: "Quotation updated successfully",
       data: result
@@ -3785,7 +4032,7 @@ var updateQuotationStatus = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status22.default.OK,
+      statusCode: import_http_status23.default.OK,
       success: true,
       message: "Quotation status updated successfully",
       data: result
@@ -3800,7 +4047,7 @@ var deleteQuotation = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status22.default.OK,
+      statusCode: import_http_status23.default.OK,
       success: true,
       message: "Quotation deleted successfully",
       data: result
@@ -3814,7 +4061,7 @@ var selectQuotation = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status22.default.OK,
+      statusCode: import_http_status23.default.OK,
       success: true,
       message: "Quotation selected successfully",
       data: result
@@ -3848,7 +4095,7 @@ var selectQuotationSchema = import_zod8.z.object({
   quotationId: import_zod8.z.string().uuid()
 }).strict();
 var updateQuotationStatusSchema = import_zod8.z.object({
-  status: import_zod8.z.enum(["PENDING", "APPROVED", "REJECTED"])
+  status: import_zod8.z.enum(["APPROVED", "REJECTED"])
 }).strict();
 
 // src/modules/quotation/quotation.route.ts
@@ -3911,7 +4158,7 @@ var quotationRoutes = router8;
 var import_express9 = require("express");
 
 // src/modules/request/workRequest.service.ts
-var import_http_status23 = __toESM(require("http-status"));
+var import_http_status24 = __toESM(require("http-status"));
 var createWorkRequestService = async (payload, user) => {
   const citizen = await prisma.user.findUnique({
     where: {
@@ -3919,7 +4166,7 @@ var createWorkRequestService = async (payload, user) => {
     }
   });
   if (!citizen) {
-    throw new AppError(import_http_status23.default.NOT_FOUND, "Citizen not found");
+    throw new AppError(import_http_status24.default.NOT_FOUND, "Citizen not found");
   }
   const division = payload.division || citizen.division;
   const city = payload.city || citizen.district;
@@ -3928,7 +4175,7 @@ var createWorkRequestService = async (payload, user) => {
   const phone = payload.phone || citizen.phone;
   if (!division || !city || !postalCode || !address || !phone) {
     throw new AppError(
-      import_http_status23.default.BAD_REQUEST,
+      import_http_status24.default.BAD_REQUEST,
       "Please provide your complete address and contact information"
     );
   }
@@ -3948,7 +4195,7 @@ var createWorkRequestService = async (payload, user) => {
   });
   if (existingRequest) {
     throw new AppError(
-      import_http_status23.default.CONFLICT,
+      import_http_status24.default.CONFLICT,
       "You have already submitted this request"
     );
   }
@@ -4070,17 +4317,25 @@ var getWorkRequestByIdService = async (id, user) => {
         }
       },
       department: true,
-      quotations: true,
-      staffInvitations: true,
+      quotations: {
+        // Citizens compare only manager-approved quotations; managers/admins
+        // see every quotation. Staff identity is limited to id + name.
+        ...user.role === Role.CITIZEN ? { where: { status: "APPROVED" } } : {},
+        include: { staff: { select: { id: true, name: true } } },
+        orderBy: { proposedFee: "asc" }
+      },
+      staffInvitations: {
+        include: { staff: { select: { id: true, name: true } } }
+      },
       payments: true
     }
   });
   if (!workRequest) {
-    throw new AppError(import_http_status23.default.NOT_FOUND, "Work request not found");
+    throw new AppError(import_http_status24.default.NOT_FOUND, "Work request not found");
   }
   if (user.role === Role.CITIZEN && workRequest.citizen.id !== user.userId) {
     throw new AppError(
-      import_http_status23.default.FORBIDDEN,
+      import_http_status24.default.FORBIDDEN,
       "You are not allowed to view this work request"
     );
   }
@@ -4094,11 +4349,11 @@ var updateWorkRequestService = async (id, payload, user) => {
     }
   });
   if (!workRequest) {
-    throw new AppError(import_http_status23.default.NOT_FOUND, "Work request not found");
+    throw new AppError(import_http_status24.default.NOT_FOUND, "Work request not found");
   }
   if (workRequest.status !== WorkStatus.PENDING) {
     throw new AppError(
-      import_http_status23.default.BAD_REQUEST,
+      import_http_status24.default.BAD_REQUEST,
       "You cannot update this request anymore"
     );
   }
@@ -4130,16 +4385,23 @@ var updateWorkRequestStatusService = async (id, payload, user) => {
     }
   });
   if (!workRequest) {
-    throw new AppError(import_http_status23.default.NOT_FOUND, "Work request not found");
+    throw new AppError(import_http_status24.default.NOT_FOUND, "Work request not found");
   }
-  if (workRequest.status !== WorkStatus.PENDING) {
+  if (payload.status !== WorkStatus.REQUESTED && payload.status !== WorkStatus.REJECTED) {
     throw new AppError(
-      import_http_status23.default.BAD_REQUEST,
+      import_http_status24.default.BAD_REQUEST,
+      "Only REQUESTED or REJECTED can be set manually; other statuses are driven by the workflow"
+    );
+  }
+  const canChange = workRequest.status === WorkStatus.PENDING || workRequest.status === WorkStatus.REQUESTED && payload.status === WorkStatus.REJECTED && !workRequest.selectedQuotationId;
+  if (!canChange || workRequest.status === payload.status) {
+    throw new AppError(
+      import_http_status24.default.BAD_REQUEST,
       "Work request status cannot be changed"
     );
   }
   if (payload.status === WorkStatus.REJECTED && !payload.rejectionReason) {
-    throw new AppError(import_http_status23.default.BAD_REQUEST, "Rejection reason is required");
+    throw new AppError(import_http_status24.default.BAD_REQUEST, "Rejection reason is required");
   }
   const result = await prisma.workRequest.update({
     where: {
@@ -4165,22 +4427,75 @@ var updateWorkRequestStatusService = async (id, payload, user) => {
   });
   return projectWorkRequestContact(result, user);
 };
+var PAYMENT_SESSION_WINDOW_MS = 30 * 60 * 1e3;
+var declineWorkRequestService = async (id, user) => {
+  const workRequest = await prisma.workRequest.findUnique({
+    where: { id },
+    include: { payments: true }
+  });
+  if (!workRequest) {
+    throw new AppError(import_http_status24.default.NOT_FOUND, "Work request not found");
+  }
+  if (workRequest.citizenId !== user.userId) {
+    throw new AppError(
+      import_http_status24.default.FORBIDDEN,
+      "You are not allowed to decline this work request"
+    );
+  }
+  if (workRequest.status !== WorkStatus.REQUESTED && workRequest.status !== WorkStatus.CITIZEN_ACCEPTED) {
+    throw new AppError(
+      import_http_status24.default.BAD_REQUEST,
+      "Only requests that are waiting for your decision can be declined"
+    );
+  }
+  if (workRequest.payments.some((p) => p.status === PaymentStatus.PAID)) {
+    throw new AppError(
+      import_http_status24.default.BAD_REQUEST,
+      "An advance has already been paid for this request"
+    );
+  }
+  const activeSession = workRequest.payments.find(
+    (p) => p.status === PaymentStatus.PENDING && Date.now() - p.createdAt.getTime() < PAYMENT_SESSION_WINDOW_MS
+  );
+  if (activeSession) {
+    throw new AppError(
+      import_http_status24.default.CONFLICT,
+      "A payment session is still open. Finish or cancel it at the gateway, then try again."
+    );
+  }
+  return prisma.$transaction(async (tx) => {
+    await tx.payment.updateMany({
+      where: { requestId: id, status: PaymentStatus.PENDING },
+      data: { status: PaymentStatus.FAILED }
+    });
+    await tx.quotation.updateMany({
+      where: { requestId: id, status: { in: ["PENDING", "APPROVED"] } },
+      data: { status: "REJECTED" }
+    });
+    return tx.workRequest.update({
+      where: { id },
+      data: { status: WorkStatus.CITIZEN_DECLINED },
+      omit: { citizenId: true },
+      include: { department: true }
+    });
+  });
+};
 var deleteWorkRequestService = async (id, user) => {
   const workRequest = await prisma.workRequest.findUnique({
     where: { id }
   });
   if (!workRequest) {
-    throw new AppError(import_http_status23.default.NOT_FOUND, "Work request not found");
+    throw new AppError(import_http_status24.default.NOT_FOUND, "Work request not found");
   }
   if (workRequest.citizenId !== user.userId) {
     throw new AppError(
-      import_http_status23.default.FORBIDDEN,
+      import_http_status24.default.FORBIDDEN,
       "You are not allowed to delete this work request"
     );
   }
   if (workRequest.status !== WorkStatus.PENDING) {
     throw new AppError(
-      import_http_status23.default.BAD_REQUEST,
+      import_http_status24.default.BAD_REQUEST,
       "You cannot delete this work request anymore"
     );
   }
@@ -4199,11 +4514,12 @@ var workRequestServices = {
   getWorkRequestByIdService,
   updateWorkRequestService,
   updateWorkRequestStatusService,
+  declineWorkRequestService,
   deleteWorkRequestService
 };
 
 // src/modules/request/workRequest.controller.ts
-var import_http_status24 = __toESM(require("http-status"));
+var import_http_status25 = __toESM(require("http-status"));
 var createWorkRequest = catchAsync(async (req, res) => {
   const user = req.user;
   const payload = req.body;
@@ -4212,7 +4528,7 @@ var createWorkRequest = catchAsync(async (req, res) => {
     user
   );
   sendResponse(res, {
-    statusCode: import_http_status24.default.CREATED,
+    statusCode: import_http_status25.default.CREATED,
     success: true,
     message: "Work request created successfully",
     data: result
@@ -4224,7 +4540,7 @@ var getAllWorkRequests = catchAsync(async (req, res) => {
     req.user
   );
   sendResponse(res, {
-    statusCode: import_http_status24.default.OK,
+    statusCode: import_http_status25.default.OK,
     success: true,
     message: "Work requests retrieved successfully",
     data,
@@ -4236,7 +4552,7 @@ var getWorkRequestById = catchAsync(async (req, res) => {
   const id = req.params.id;
   const result = await workRequestServices.getWorkRequestByIdService(id, user);
   sendResponse(res, {
-    statusCode: import_http_status24.default.OK,
+    statusCode: import_http_status25.default.OK,
     success: true,
     message: "Single Work request data retrieved successfully",
     data: result
@@ -4252,7 +4568,7 @@ var updateWorkRequest = catchAsync(async (req, res) => {
     user
   );
   sendResponse(res, {
-    statusCode: import_http_status24.default.OK,
+    statusCode: import_http_status25.default.OK,
     success: true,
     message: "Work request updated successfully",
     data: result
@@ -4269,19 +4585,31 @@ var updateWorkRequestStatus = catchAsync(
       user
     );
     sendResponse(res, {
-      statusCode: import_http_status24.default.OK,
+      statusCode: import_http_status25.default.OK,
       success: true,
       message: "Work request status updated successfully",
       data: result
     });
   }
 );
+var declineWorkRequest = catchAsync(async (req, res) => {
+  const result = await workRequestServices.declineWorkRequestService(
+    req.params.id,
+    req.user
+  );
+  sendResponse(res, {
+    statusCode: import_http_status25.default.OK,
+    success: true,
+    message: "Work request declined",
+    data: result
+  });
+});
 var deleteWorkRequest = catchAsync(async (req, res) => {
   const id = req.params.id;
   const user = req.user;
   const result = await workRequestServices.deleteWorkRequestService(id, user);
   sendResponse(res, {
-    statusCode: import_http_status24.default.OK,
+    statusCode: import_http_status25.default.OK,
     success: true,
     message: "Work request deleted successfully",
     data: result
@@ -4293,6 +4621,7 @@ var workRequestControllers = {
   getWorkRequestById,
   updateWorkRequest,
   updateWorkRequestStatus,
+  declineWorkRequest,
   deleteWorkRequest
 };
 
@@ -4371,6 +4700,12 @@ router9.patch(
   }),
   workRequestControllers.updateWorkRequestStatus
 );
+router9.patch(
+  "/:id/decline",
+  auth(Role.CITIZEN),
+  validateRequest({ params: workRequestIdParamsSchema }),
+  workRequestControllers.declineWorkRequest
+);
 router9.delete(
   "/:id",
   auth(Role.CITIZEN),
@@ -4383,14 +4718,14 @@ var workRequestRoutes = router9;
 var import_express10 = require("express");
 
 // src/modules/staffInvitation/staffInvitation.controller.ts
-var import_http_status26 = __toESM(require("http-status"));
+var import_http_status27 = __toESM(require("http-status"));
 
 // src/modules/staffInvitation/staffInvitation.service.ts
-var import_http_status25 = __toESM(require("http-status"));
+var import_http_status26 = __toESM(require("http-status"));
 var createStaffInvitationService = async (payload, user) => {
   if (user.role !== Role.MANAGER && user.role !== Role.ADMIN) {
     throw new AppError(
-      import_http_status25.default.FORBIDDEN,
+      import_http_status26.default.FORBIDDEN,
       "You are not allowed to send invitations"
     );
   }
@@ -4398,22 +4733,24 @@ var createStaffInvitationService = async (payload, user) => {
     where: { id: payload.requestId }
   });
   if (!workRequest) {
-    throw new AppError(import_http_status25.default.NOT_FOUND, "Work request not found");
+    throw new AppError(import_http_status26.default.NOT_FOUND, "Work request not found");
   }
   if (workRequest.status !== WorkStatus.PENDING && workRequest.status !== WorkStatus.REQUESTED) {
     throw new AppError(
-      import_http_status25.default.BAD_REQUEST,
+      import_http_status26.default.BAD_REQUEST,
       "This work request cannot receive invitations"
     );
   }
   const staff = await prisma.user.findFirst({
     where: {
       id: payload.staffId,
-      role: Role.STAFF
+      role: Role.STAFF,
+      isActive: true,
+      isDeleted: false
     }
   });
   if (!staff) {
-    throw new AppError(import_http_status25.default.NOT_FOUND, "Staff not found");
+    throw new AppError(import_http_status26.default.NOT_FOUND, "Staff not found");
   }
   const staffCategory = await prisma.staffCategory.findFirst({
     where: {
@@ -4425,7 +4762,7 @@ var createStaffInvitationService = async (payload, user) => {
   });
   if (!staffCategory) {
     throw new AppError(
-      import_http_status25.default.BAD_REQUEST,
+      import_http_status26.default.BAD_REQUEST,
       "Staff is not assigned to this department's categories"
     );
   }
@@ -4439,7 +4776,7 @@ var createStaffInvitationService = async (payload, user) => {
   });
   if (existingInvitation) {
     throw new AppError(
-      import_http_status25.default.CONFLICT,
+      import_http_status26.default.CONFLICT,
       "This staff member has already been invited"
     );
   }
@@ -4686,11 +5023,11 @@ var getStaffInvitationByIdService = async (id, user) => {
     }
   });
   if (!invitation) {
-    throw new AppError(import_http_status25.default.NOT_FOUND, "Staff invitation not found");
+    throw new AppError(import_http_status26.default.NOT_FOUND, "Staff invitation not found");
   }
   if (user.role === Role.STAFF && invitation.staffId !== user.userId) {
     throw new AppError(
-      import_http_status25.default.FORBIDDEN,
+      import_http_status26.default.FORBIDDEN,
       "You are not allowed to view this invitation"
     );
   }
@@ -4704,25 +5041,25 @@ var respondToInvitationService = async (id, payload, user) => {
   });
   if (!invitation) {
     throw new AppError(
-      import_http_status25.default.NOT_FOUND,
+      import_http_status26.default.NOT_FOUND,
       "Staff invitation not found"
     );
   }
   if (invitation.staffId !== user.userId) {
     throw new AppError(
-      import_http_status25.default.FORBIDDEN,
+      import_http_status26.default.FORBIDDEN,
       "You are not allowed to respond to this invitation"
     );
   }
   if (invitation.status !== InvitationStatus.REQUESTED) {
     throw new AppError(
-      import_http_status25.default.BAD_REQUEST,
+      import_http_status26.default.BAD_REQUEST,
       "You have already responded to this invitation"
     );
   }
   if (payload.status !== InvitationStatus.ACCEPTED && payload.status !== InvitationStatus.REJECTED) {
     throw new AppError(
-      import_http_status25.default.BAD_REQUEST,
+      import_http_status26.default.BAD_REQUEST,
       "Invalid invitation response"
     );
   }
@@ -4739,7 +5076,7 @@ var respondToInvitationService = async (id, payload, user) => {
   });
   if (updateResult.count !== 1) {
     throw new AppError(
-      import_http_status25.default.CONFLICT,
+      import_http_status26.default.CONFLICT,
       "This invitation has already been answered"
     );
   }
@@ -4764,13 +5101,13 @@ var deleteStaffInvitationService = async (id, user) => {
   });
   if (!invitation) {
     throw new AppError(
-      import_http_status25.default.NOT_FOUND,
+      import_http_status26.default.NOT_FOUND,
       "Staff invitation not found"
     );
   }
   if (user.role !== Role.ADMIN && user.role !== Role.MANAGER) {
     throw new AppError(
-      import_http_status25.default.FORBIDDEN,
+      import_http_status26.default.FORBIDDEN,
       "You are not allowed to delete this invitation"
     );
   }
@@ -4815,7 +5152,7 @@ var createStaffInvitation = catchAsync(
       user
     );
     sendResponse(res, {
-      statusCode: import_http_status26.default.CREATED,
+      statusCode: import_http_status27.default.CREATED,
       success: true,
       message: "Staff invitation sent successfully",
       data: result
@@ -4831,7 +5168,7 @@ var getAllStaffInvitations = catchAsync(
       user
     );
     sendResponse(res, {
-      statusCode: import_http_status26.default.OK,
+      statusCode: import_http_status27.default.OK,
       success: true,
       message: "Staff invitations retrieved successfully",
       data,
@@ -4847,7 +5184,7 @@ var getMyInvitations = catchAsync(async (req, res) => {
     user
   );
   sendResponse(res, {
-    statusCode: import_http_status26.default.OK,
+    statusCode: import_http_status27.default.OK,
     success: true,
     message: "Your invitations retrieved successfully",
     data,
@@ -4863,7 +5200,7 @@ var getStaffInvitationById = catchAsync(
       user
     );
     sendResponse(res, {
-      statusCode: import_http_status26.default.OK,
+      statusCode: import_http_status27.default.OK,
       success: true,
       message: "Staff invitation retrieved successfully",
       data: result
@@ -4880,7 +5217,7 @@ var respondToInvitation = catchAsync(async (req, res) => {
     user
   );
   sendResponse(res, {
-    statusCode: import_http_status26.default.OK,
+    statusCode: import_http_status27.default.OK,
     success: true,
     message: "Invitation response submitted successfully",
     data: result
@@ -4895,7 +5232,7 @@ var deleteStaffInvitation = catchAsync(
       user
     );
     sendResponse(res, {
-      statusCode: import_http_status26.default.OK,
+      statusCode: import_http_status27.default.OK,
       success: true,
       message: "Staff invitation deleted successfully",
       data: result
@@ -4968,10 +5305,10 @@ var staffInvitationRoutes = router10;
 var import_express11 = require("express");
 
 // src/modules/payment/payment.controller.ts
-var import_http_status28 = __toESM(require("http-status"));
+var import_http_status29 = __toESM(require("http-status"));
 
 // src/modules/payment/payment.service.ts
-var import_http_status27 = __toESM(require("http-status"));
+var import_http_status28 = __toESM(require("http-status"));
 var import_crypto2 = require("crypto");
 
 // src/lib/sslcommerz.ts
@@ -5039,19 +5376,19 @@ var createPaymentService = async (payload, user) => {
   });
   if (!workRequest) {
     throw new AppError(
-      import_http_status27.default.NOT_FOUND,
+      import_http_status28.default.NOT_FOUND,
       "Work request not found"
     );
   }
   if (workRequest.citizenId !== user.userId) {
     throw new AppError(
-      import_http_status27.default.FORBIDDEN,
+      import_http_status28.default.FORBIDDEN,
       "You are not allowed to pay"
     );
   }
   if (!workRequest.selectedQuotation || workRequest.status !== WorkStatus.CITIZEN_ACCEPTED) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "No accepted quotation found"
     );
   }
@@ -5063,7 +5400,7 @@ var createPaymentService = async (payload, user) => {
   });
   if (paidPayment) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "This work request has already been paid"
     );
   }
@@ -5077,14 +5414,14 @@ var createPaymentService = async (payload, user) => {
     const gatewayResponse = pendingPayment.gatewayResponse;
     if (gatewayResponse?.reviewRequired === true) {
       throw new AppError(
-        import_http_status27.default.BAD_REQUEST,
+        import_http_status28.default.BAD_REQUEST,
         "Your previous payment is under review. Please wait for verification."
       );
     }
     const paymentAge = Date.now() - pendingPayment.createdAt.getTime();
     if (paymentAge < PENDING_EXPIRY_MS) {
       throw new AppError(
-        import_http_status27.default.CONFLICT,
+        import_http_status28.default.CONFLICT,
         "A payment session is already active. Please try again later."
       );
     }
@@ -5099,7 +5436,7 @@ var createPaymentService = async (payload, user) => {
     });
     if (expired.count === 0) {
       throw new AppError(
-        import_http_status27.default.CONFLICT,
+        import_http_status28.default.CONFLICT,
         "Payment status has changed. Please try again."
       );
     }
@@ -5109,7 +5446,7 @@ var createPaymentService = async (payload, user) => {
   ).mul(0.15).toDecimalPlaces(2);
   if (amount.lessThan(10)) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "Advance payment must be at least 10 BDT"
     );
   }
@@ -5126,7 +5463,7 @@ var createPaymentService = async (payload, user) => {
   } catch (error) {
     if (isPrismaUniqueError(error)) {
       throw new AppError(
-        import_http_status27.default.CONFLICT,
+        import_http_status28.default.CONFLICT,
         "A payment is already pending or completed for this work request"
       );
     }
@@ -5172,7 +5509,7 @@ var createPaymentService = async (payload, user) => {
       }
     });
     throw new AppError(
-      import_http_status27.default.BAD_GATEWAY,
+      import_http_status28.default.BAD_GATEWAY,
       "Unable to connect to SSLCommerz"
     );
   }
@@ -5189,7 +5526,7 @@ var createPaymentService = async (payload, user) => {
       }
     });
     throw new AppError(
-      import_http_status27.default.BAD_GATEWAY,
+      import_http_status28.default.BAD_GATEWAY,
       session.failedreason || "Unable to initiate SSLCommerz payment"
     );
   }
@@ -5234,7 +5571,7 @@ var verifyAndCompletePayment = async (data) => {
   const valId = String(data.val_id || "");
   if (!tranId || !valId) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "Invalid payment callback"
     );
   }
@@ -5253,7 +5590,7 @@ var verifyAndCompletePayment = async (data) => {
   });
   if (!payment) {
     throw new AppError(
-      import_http_status27.default.NOT_FOUND,
+      import_http_status28.default.NOT_FOUND,
       "Payment not found"
     );
   }
@@ -5265,13 +5602,13 @@ var verifyAndCompletePayment = async (data) => {
   }
   if (payment.status !== PaymentStatus.PENDING) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "Payment is not pending"
     );
   }
   if (payment.sslcommerzPayment && payment.sslcommerzPayment.tranId !== tranId) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "Transaction ID mismatch"
     );
   }
@@ -5306,7 +5643,7 @@ var verifyAndCompletePayment = async (data) => {
   }
   if (!validStatus || !validTranId || !validValId || !validCurrency || !validAmount || !validStoreId) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "SSLCommerz transaction validation failed"
     );
   }
@@ -5338,7 +5675,7 @@ var verifyAndCompletePayment = async (data) => {
         };
       }
       throw new AppError(
-        import_http_status27.default.CONFLICT,
+        import_http_status28.default.CONFLICT,
         "Payment status changed during verification"
       );
     }
@@ -5357,7 +5694,7 @@ var verifyAndCompletePayment = async (data) => {
   }
   if (!payment.request.selectedQuotation) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "Selected quotation not found"
     );
   }
@@ -5384,7 +5721,7 @@ var verifyAndCompletePayment = async (data) => {
         return;
       }
       throw new AppError(
-        import_http_status27.default.CONFLICT,
+        import_http_status28.default.CONFLICT,
         "Payment status changed during verification"
       );
     }
@@ -5400,7 +5737,7 @@ var verifyAndCompletePayment = async (data) => {
     });
     if (requestUpdate.count === 0) {
       throw new AppError(
-        import_http_status27.default.CONFLICT,
+        import_http_status28.default.CONFLICT,
         "Work request status changed during payment completion"
       );
     }
@@ -5487,7 +5824,7 @@ var markPaymentFailed = async (data) => {
   const tranId = String(data.tran_id || "");
   if (!tranId) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "Transaction ID is missing"
     );
   }
@@ -5498,7 +5835,7 @@ var markPaymentFailed = async (data) => {
   });
   if (!payment) {
     throw new AppError(
-      import_http_status27.default.NOT_FOUND,
+      import_http_status28.default.NOT_FOUND,
       "Payment not found"
     );
   }
@@ -5569,21 +5906,21 @@ var approveReviewedPaymentService = async (paymentId) => {
   });
   if (!payment) {
     throw new AppError(
-      import_http_status27.default.NOT_FOUND,
+      import_http_status28.default.NOT_FOUND,
       "Payment not found"
     );
   }
   const gatewayResponse = payment.gatewayResponse;
   if (payment.status !== PaymentStatus.PENDING || !gatewayResponse || gatewayResponse.reviewRequired !== true) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "Payment is not waiting for review"
     );
   }
   const quotation = payment.request.selectedQuotation;
   if (!quotation) {
     throw new AppError(
-      import_http_status27.default.BAD_REQUEST,
+      import_http_status28.default.BAD_REQUEST,
       "Selected quotation not found"
     );
   }
@@ -5605,7 +5942,7 @@ var approveReviewedPaymentService = async (paymentId) => {
     });
     if (paymentUpdate.count === 0) {
       throw new AppError(
-        import_http_status27.default.CONFLICT,
+        import_http_status28.default.CONFLICT,
         "Payment has already been processed"
       );
     }
@@ -5621,7 +5958,7 @@ var approveReviewedPaymentService = async (paymentId) => {
     });
     if (requestUpdate.count === 0) {
       throw new AppError(
-        import_http_status27.default.CONFLICT,
+        import_http_status28.default.CONFLICT,
         "Work request status has changed"
       );
     }
@@ -5660,7 +5997,7 @@ var getPaymentByIdService = async (id, user) => {
   });
   if (!payment) {
     throw new AppError(
-      import_http_status27.default.NOT_FOUND,
+      import_http_status28.default.NOT_FOUND,
       "Payment not found"
     );
   }
@@ -5668,13 +6005,40 @@ var getPaymentByIdService = async (id, user) => {
   const isAdminOrManager = user.role === "ADMIN" || user.role === "MANAGER";
   if (!isOwner && !isAdminOrManager) {
     throw new AppError(
-      import_http_status27.default.FORBIDDEN,
+      import_http_status28.default.FORBIDDEN,
       "You cannot view this payment"
     );
   }
   return payment;
 };
+var getAllPaymentsService = async (query, user) => {
+  const limit = Math.min(Number(query.limit) || 10, 100);
+  const page = Math.max(Number(query.page) || 1, 1);
+  const validStatuses = Object.values(PaymentStatus);
+  const where = {
+    ...user.role === "CITIZEN" ? { request: { citizenId: user.userId } } : {},
+    ...query.status && validStatuses.includes(query.status) ? { status: query.status } : {}
+  };
+  const [data, total] = await prisma.$transaction([
+    prisma.payment.findMany({
+      where,
+      skip: (page - 1) * limit,
+      take: limit,
+      orderBy: { createdAt: "desc" },
+      omit: { gatewayResponse: true },
+      include: {
+        request: { select: { id: true, title: true, status: true } }
+      }
+    }),
+    prisma.payment.count({ where })
+  ]);
+  return {
+    data,
+    meta: { page, limit, total, totalPages: Math.ceil(total / limit) }
+  };
+};
 var paymentServices = {
+  getAllPaymentsService,
   createPaymentService,
   paymentSuccessService,
   paymentFailureService,
@@ -5691,7 +6055,7 @@ var createPayment = catchAsync(async (req, res) => {
     req.user
   );
   sendResponse(res, {
-    statusCode: import_http_status28.default.CREATED,
+    statusCode: import_http_status29.default.CREATED,
     success: true,
     message: "Payment initiated successfully",
     data: result
@@ -5717,7 +6081,7 @@ var paymentCancel = catchAsync(async (req, res) => {
 });
 var paymentIpn = catchAsync(async (req, res) => {
   await paymentServices.paymentIpnService(req.body);
-  res.status(import_http_status28.default.OK).send("IPN received");
+  res.status(import_http_status29.default.OK).send("IPN received");
 });
 var approveReviewedPayment = catchAsync(
   async (req, res) => {
@@ -5725,20 +6089,33 @@ var approveReviewedPayment = catchAsync(
       req.params["id"]
     );
     sendResponse(res, {
-      statusCode: import_http_status28.default.OK,
+      statusCode: import_http_status29.default.OK,
       success: true,
       message: "Payment approved successfully",
       data: result
     });
   }
 );
+var getAllPayments = catchAsync(async (req, res) => {
+  const result = await paymentServices.getAllPaymentsService(
+    req.query,
+    req.user
+  );
+  sendResponse(res, {
+    statusCode: import_http_status29.default.OK,
+    success: true,
+    message: "Payments retrieved successfully",
+    data: result.data,
+    meta: result.meta
+  });
+});
 var getPaymentById = catchAsync(async (req, res) => {
   const result = await paymentServices.getPaymentByIdService(
     req.params["id"],
     req.user
   );
   sendResponse(res, {
-    statusCode: import_http_status28.default.OK,
+    statusCode: import_http_status29.default.OK,
     success: true,
     message: "Payment retrieved successfully",
     data: result
@@ -5751,6 +6128,7 @@ var paymentControllers = {
   paymentCancel,
   paymentIpn,
   approveReviewedPayment,
+  getAllPayments,
   getPaymentById
 };
 
@@ -5780,6 +6158,11 @@ router11.patch(
   paymentControllers.approveReviewedPayment
 );
 router11.get(
+  "/",
+  auth(Role.CITIZEN, Role.ADMIN, Role.MANAGER),
+  paymentControllers.getAllPayments
+);
+router11.get(
   "/:id",
   auth(Role.CITIZEN, Role.ADMIN, Role.MANAGER),
   validateRequest({ params: paymentIdParamsSchema }),
@@ -5791,10 +6174,10 @@ var paymentRoutes = router11;
 var import_express12 = require("express");
 
 // src/modules/assignment/assignment.controller.ts
-var import_http_status30 = __toESM(require("http-status"));
+var import_http_status31 = __toESM(require("http-status"));
 
 // src/modules/assignment/assignment.service.ts
-var import_http_status29 = __toESM(require("http-status"));
+var import_http_status30 = __toESM(require("http-status"));
 var assignmentInclude = {
   staff: {
     omit: {
@@ -5852,7 +6235,7 @@ var getAssignmentByIdService = async (id, user) => {
   });
   if (!assignment) {
     throw new AppError(
-      import_http_status29.default.NOT_FOUND,
+      import_http_status30.default.NOT_FOUND,
       "Assignment not found"
     );
   }
@@ -5860,7 +6243,7 @@ var getAssignmentByIdService = async (id, user) => {
   const isManagerOrAdmin = user.role === Role.MANAGER || user.role === Role.ADMIN;
   if (!isParticipant && !isManagerOrAdmin) {
     throw new AppError(
-      import_http_status29.default.FORBIDDEN,
+      import_http_status30.default.FORBIDDEN,
       "You are not allowed to access this assignment"
     );
   }
@@ -5877,25 +6260,25 @@ var submitAssignmentCompletionService = async (id, user) => {
   });
   if (!assignment) {
     throw new AppError(
-      import_http_status29.default.NOT_FOUND,
+      import_http_status30.default.NOT_FOUND,
       "Assignment not found"
     );
   }
   if (assignment.staffId !== user.userId) {
     throw new AppError(
-      import_http_status29.default.FORBIDDEN,
+      import_http_status30.default.FORBIDDEN,
       "Only the assigned staff can submit completion"
     );
   }
   if (assignment.status !== AssignmentStatus.ONGOING) {
     throw new AppError(
-      import_http_status29.default.BAD_REQUEST,
+      import_http_status30.default.BAD_REQUEST,
       "Only ongoing assignments can be submitted"
     );
   }
   if (assignment.attachments.length === 0) {
     throw new AppError(
-      import_http_status29.default.BAD_REQUEST,
+      import_http_status30.default.BAD_REQUEST,
       "Please upload at least one attachment before submitting"
     );
   }
@@ -5913,7 +6296,7 @@ var submitAssignmentCompletionService = async (id, user) => {
 var reviewAssignmentCompletionService = async (id, payload, user) => {
   if (user.role !== Role.MANAGER && user.role !== Role.ADMIN) {
     throw new AppError(
-      import_http_status29.default.FORBIDDEN,
+      import_http_status30.default.FORBIDDEN,
       "Only managers and admins can review assignments"
     );
   }
@@ -5924,19 +6307,19 @@ var reviewAssignmentCompletionService = async (id, payload, user) => {
   });
   if (!assignment) {
     throw new AppError(
-      import_http_status29.default.NOT_FOUND,
+      import_http_status30.default.NOT_FOUND,
       "Assignment not found"
     );
   }
   if (assignment.status !== AssignmentStatus.COMPLETION_SUBMITTED) {
     throw new AppError(
-      import_http_status29.default.BAD_REQUEST,
+      import_http_status30.default.BAD_REQUEST,
       "This assignment has not been submitted for review"
     );
   }
   if (payload.status !== AssignmentStatus.COMPLETED && payload.status !== AssignmentStatus.ONGOING) {
     throw new AppError(
-      import_http_status29.default.BAD_REQUEST,
+      import_http_status30.default.BAD_REQUEST,
       "Invalid assignment review status"
     );
   }
@@ -5973,7 +6356,7 @@ var assignmentServices = {
 var getMyAssignments = catchAsync(async (req, res) => {
   const result = await assignmentServices.getMyAssignmentsService(req.user);
   sendResponse(res, {
-    statusCode: import_http_status30.default.OK,
+    statusCode: import_http_status31.default.OK,
     success: true,
     message: "Assignments retrieved successfully",
     data: result
@@ -5985,7 +6368,7 @@ var getAssignmentById = catchAsync(async (req, res) => {
     req.user
   );
   sendResponse(res, {
-    statusCode: import_http_status30.default.OK,
+    statusCode: import_http_status31.default.OK,
     success: true,
     message: "Assignment retrieved successfully",
     data: result
@@ -5998,7 +6381,7 @@ var submitAssignmentCompletion = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status30.default.OK,
+      statusCode: import_http_status31.default.OK,
       success: true,
       message: "Work completion submitted successfully",
       data: result
@@ -6013,7 +6396,7 @@ var reviewAssignmentCompletion = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status30.default.OK,
+      statusCode: import_http_status31.default.OK,
       success: true,
       message: req.body.status === "COMPLETED" ? "Assignment completed successfully" : "Assignment sent back for correction",
       data: result
@@ -6068,10 +6451,10 @@ var assignmentRoutes = router12;
 var import_express13 = require("express");
 
 // src/modules/workAttachment/workAttachment.controller.ts
-var import_http_status32 = __toESM(require("http-status"));
+var import_http_status33 = __toESM(require("http-status"));
 
 // src/modules/workAttachment/workAttachment.service.ts
-var import_http_status31 = __toESM(require("http-status"));
+var import_http_status32 = __toESM(require("http-status"));
 
 // src/lib/cloudinary.ts
 var import_cloudinary = require("cloudinary");
@@ -6109,7 +6492,7 @@ var checkAssignmentAccess = (assignment, user) => {
   const isManagerOrAdmin = user.role === Role.MANAGER || user.role === Role.ADMIN;
   if (!isParticipant && !isManagerOrAdmin) {
     throw new AppError(
-      import_http_status31.default.FORBIDDEN,
+      import_http_status32.default.FORBIDDEN,
       "You are not allowed to access this attachment"
     );
   }
@@ -6117,7 +6500,7 @@ var checkAssignmentAccess = (assignment, user) => {
 var createWorkAttachmentService = async (payload) => {
   const { assignmentId, file, user } = payload;
   if (!file) {
-    throw new AppError(import_http_status31.default.BAD_REQUEST, "Please upload a file");
+    throw new AppError(import_http_status32.default.BAD_REQUEST, "Please upload a file");
   }
   const assignment = await prisma.assignment.findUnique({
     where: {
@@ -6125,17 +6508,17 @@ var createWorkAttachmentService = async (payload) => {
     }
   });
   if (!assignment) {
-    throw new AppError(import_http_status31.default.NOT_FOUND, "Assignment not found");
+    throw new AppError(import_http_status32.default.NOT_FOUND, "Assignment not found");
   }
   if (assignment.staffId !== user.userId) {
     throw new AppError(
-      import_http_status31.default.FORBIDDEN,
+      import_http_status32.default.FORBIDDEN,
       "Only the assigned staff can upload attachments"
     );
   }
   if (assignment.status !== AssignmentStatus.ONGOING) {
     throw new AppError(
-      import_http_status31.default.BAD_REQUEST,
+      import_http_status32.default.BAD_REQUEST,
       "Attachments can only be uploaded while the assignment is ongoing"
     );
   }
@@ -6167,7 +6550,7 @@ var getAllWorkAttachmentsService = async (payload) => {
     }
   });
   if (!assignment) {
-    throw new AppError(import_http_status31.default.NOT_FOUND, "Assignment not found");
+    throw new AppError(import_http_status32.default.NOT_FOUND, "Assignment not found");
   }
   checkAssignmentAccess(assignment, user);
   const result = await prisma.workAttachment.findMany({
@@ -6191,7 +6574,7 @@ var getWorkAttachmentByIdService = async (payload) => {
     }
   });
   if (!attachment) {
-    throw new AppError(import_http_status31.default.NOT_FOUND, "Attachment not found");
+    throw new AppError(import_http_status32.default.NOT_FOUND, "Attachment not found");
   }
   checkAssignmentAccess(attachment.assignment, user);
   return attachment;
@@ -6207,19 +6590,19 @@ var deleteWorkAttachmentService = async (payload) => {
     }
   });
   if (!attachment) {
-    throw new AppError(import_http_status31.default.NOT_FOUND, "Attachment not found");
+    throw new AppError(import_http_status32.default.NOT_FOUND, "Attachment not found");
   }
   const isStaffOwner = attachment.assignment.staffId === user.userId;
   const isManagerOrAdmin = user.role === Role.MANAGER || user.role === Role.ADMIN;
   if (!isStaffOwner && !isManagerOrAdmin) {
     throw new AppError(
-      import_http_status31.default.FORBIDDEN,
+      import_http_status32.default.FORBIDDEN,
       "You are not allowed to delete this attachment"
     );
   }
   if (isStaffOwner && attachment.assignment.status !== AssignmentStatus.ONGOING) {
     throw new AppError(
-      import_http_status31.default.BAD_REQUEST,
+      import_http_status32.default.BAD_REQUEST,
       "You cannot delete attachments after submitting completion"
     );
   }
@@ -6249,7 +6632,7 @@ var createWorkAttachment = catchAsync(
       user: req.user
     });
     sendResponse(res, {
-      statusCode: import_http_status32.default.CREATED,
+      statusCode: import_http_status33.default.CREATED,
       success: true,
       message: "Attachment uploaded successfully",
       data: result
@@ -6263,7 +6646,7 @@ var getAllWorkAttachments = catchAsync(
       user: req.user
     });
     sendResponse(res, {
-      statusCode: import_http_status32.default.OK,
+      statusCode: import_http_status33.default.OK,
       success: true,
       message: "Attachments retrieved successfully",
       data: result
@@ -6277,7 +6660,7 @@ var getWorkAttachmentById = catchAsync(
       user: req.user
     });
     sendResponse(res, {
-      statusCode: import_http_status32.default.OK,
+      statusCode: import_http_status33.default.OK,
       success: true,
       message: "Attachment retrieved successfully",
       data: result
@@ -6291,7 +6674,7 @@ var deleteWorkAttachment = catchAsync(
       user: req.user
     });
     sendResponse(res, {
-      statusCode: import_http_status32.default.OK,
+      statusCode: import_http_status33.default.OK,
       success: true,
       message: "Attachment deleted successfully",
       data: result
@@ -6348,15 +6731,15 @@ var workAttachmentRoutes = router13;
 var import_express14 = require("express");
 
 // src/modules/feedback/feedback.controller.ts
-var import_http_status34 = __toESM(require("http-status"));
+var import_http_status35 = __toESM(require("http-status"));
 
 // src/modules/feedback/feedback.service.ts
-var import_http_status33 = __toESM(require("http-status"));
+var import_http_status34 = __toESM(require("http-status"));
 var createFeedbackService = async (payload, user) => {
   const { assignmentId, rating, comment } = payload;
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
     throw new AppError(
-      import_http_status33.default.BAD_REQUEST,
+      import_http_status34.default.BAD_REQUEST,
       "Rating must be between 1 and 5"
     );
   }
@@ -6366,17 +6749,17 @@ var createFeedbackService = async (payload, user) => {
     }
   });
   if (!assignment) {
-    throw new AppError(import_http_status33.default.NOT_FOUND, "Assignment not found");
+    throw new AppError(import_http_status34.default.NOT_FOUND, "Assignment not found");
   }
   if (assignment.citizenId !== user.userId) {
     throw new AppError(
-      import_http_status33.default.FORBIDDEN,
+      import_http_status34.default.FORBIDDEN,
       "Only the citizen of this assignment can submit feedback"
     );
   }
   if (assignment.status !== AssignmentStatus.COMPLETED) {
     throw new AppError(
-      import_http_status33.default.BAD_REQUEST,
+      import_http_status34.default.BAD_REQUEST,
       "Feedback can only be submitted after assignment completion"
     );
   }
@@ -6387,7 +6770,7 @@ var createFeedbackService = async (payload, user) => {
   });
   if (existingFeedback) {
     throw new AppError(
-      import_http_status33.default.CONFLICT,
+      import_http_status34.default.CONFLICT,
       "Feedback has already been submitted for this assignment"
     );
   }
@@ -6426,13 +6809,13 @@ var getMyFeedbackService = async (user) => {
 var getStaffFeedbackService = async (staffId, user) => {
   if (user.role === Role.STAFF && user.userId !== staffId) {
     throw new AppError(
-      import_http_status33.default.FORBIDDEN,
+      import_http_status34.default.FORBIDDEN,
       "You can only view your own feedback"
     );
   }
   if (user.role !== Role.STAFF && user.role !== Role.MANAGER && user.role !== Role.ADMIN) {
     throw new AppError(
-      import_http_status33.default.FORBIDDEN,
+      import_http_status34.default.FORBIDDEN,
       "You are not allowed to view staff feedback"
     );
   }
@@ -6460,7 +6843,7 @@ var getStaffFeedbackService = async (staffId, user) => {
 var getAllFeedbackService = async (user) => {
   if (user.role !== Role.MANAGER && user.role !== Role.ADMIN) {
     throw new AppError(
-      import_http_status33.default.FORBIDDEN,
+      import_http_status34.default.FORBIDDEN,
       "Only managers and admins can view all feedback"
     );
   }
@@ -6495,7 +6878,7 @@ var createFeedback = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status34.default.CREATED,
+      statusCode: import_http_status35.default.CREATED,
       success: true,
       message: "Feedback submitted successfully",
       data: result
@@ -6508,7 +6891,7 @@ var getMyFeedback = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status34.default.OK,
+      statusCode: import_http_status35.default.OK,
       success: true,
       message: "Your feedback retrieved successfully",
       data: result
@@ -6522,7 +6905,7 @@ var getStaffFeedback = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status34.default.OK,
+      statusCode: import_http_status35.default.OK,
       success: true,
       message: "Staff feedback retrieved successfully",
       data: result
@@ -6535,7 +6918,7 @@ var getAllFeedback = catchAsync(
       req.user
     );
     sendResponse(res, {
-      statusCode: import_http_status34.default.OK,
+      statusCode: import_http_status35.default.OK,
       success: true,
       message: "All feedback retrieved successfully",
       data: result
@@ -6621,7 +7004,7 @@ var app_default = app;
 
 // src/utils/seed.ts
 var import_bcryptjs2 = __toESM(require("bcryptjs"));
-var import_http_status35 = __toESM(require("http-status"));
+var import_http_status36 = __toESM(require("http-status"));
 var seedAdmin = async () => {
   try {
     const isAdmin = await prisma.user.findFirst({
@@ -6638,7 +7021,7 @@ var seedAdmin = async () => {
     const password = config_default.tester_admin_password;
     if (!name || !email || !password) {
       throw new AppError(
-        import_http_status35.default.INTERNAL_SERVER_ERROR,
+        import_http_status36.default.INTERNAL_SERVER_ERROR,
         " Admin name,email,password missing in env file"
       );
     }
@@ -6659,11 +7042,9 @@ var seedAdmin = async () => {
     console.log("tester Admin created successfully", admin);
   } catch (error) {
     console.log("Error seeding admin", error);
-    await prisma.user.delete({
-      where: {
-        email: config_default.tester_admin_email
-      }
-    });
+    if (config_default.tester_admin_email) {
+      await prisma.user.deleteMany({ where: { email: config_default.tester_admin_email } });
+    }
   }
 };
 var seedManager = async () => {
@@ -6682,7 +7063,7 @@ var seedManager = async () => {
     const password = config_default.tester_manager_password;
     if (!name || !email || !password) {
       throw new AppError(
-        import_http_status35.default.INTERNAL_SERVER_ERROR,
+        import_http_status36.default.INTERNAL_SERVER_ERROR,
         "tester Manager name,email,password missing in env file"
       );
     }
@@ -6703,11 +7084,9 @@ var seedManager = async () => {
     console.log("tester manager created successfully", manager);
   } catch (error) {
     console.log("error seeding manager", error);
-    await prisma.user.delete({
-      where: {
-        email: config_default.tester_manager_email
-      }
-    });
+    if (config_default.tester_manager_email) {
+      await prisma.user.deleteMany({ where: { email: config_default.tester_manager_email } });
+    }
   }
 };
 var seedStaff = async () => {
@@ -6726,7 +7105,7 @@ var seedStaff = async () => {
     const password = config_default.tester_staff_password;
     if (!name || !email || !password) {
       throw new AppError(
-        import_http_status35.default.INTERNAL_SERVER_ERROR,
+        import_http_status36.default.INTERNAL_SERVER_ERROR,
         "tester staff name,email,password missing in env file"
       );
     }
@@ -6747,11 +7126,9 @@ var seedStaff = async () => {
     console.log("tester staff created successfully", manager);
   } catch (error) {
     console.log("error seeding staff", error);
-    await prisma.user.delete({
-      where: {
-        email: config_default.tester_staff_email
-      }
-    });
+    if (config_default.tester_staff_email) {
+      await prisma.user.deleteMany({ where: { email: config_default.tester_staff_email } });
+    }
   }
 };
 

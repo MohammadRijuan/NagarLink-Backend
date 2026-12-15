@@ -63,6 +63,21 @@ const approveReviewedPayment = catchAsync(
   },
 );
 
+const getAllPayments = catchAsync(async (req: Request, res: Response) => {
+  const result = await paymentServices.getAllPaymentsService(
+    req.query as { page?: string; limit?: string; status?: string },
+    req.user!,
+  );
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: "Payments retrieved successfully",
+    data: result.data,
+    meta: result.meta,
+  });
+});
+
 const getPaymentById = catchAsync(async (req: Request, res: Response) => {
   const result = await paymentServices.getPaymentByIdService(
     req.params["id"] as string,
@@ -84,5 +99,6 @@ export const paymentControllers = {
   paymentCancel,
   paymentIpn,
   approveReviewedPayment,
+  getAllPayments,
   getPaymentById,
 };

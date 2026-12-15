@@ -50,6 +50,8 @@ const createStaffInvitationService = async (
     where: {
       id: payload.staffId,
       role: Role.STAFF,
+      isActive: true,
+      isDeleted: false,
     },
   });
 

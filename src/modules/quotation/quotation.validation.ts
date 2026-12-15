@@ -29,6 +29,6 @@ export const selectQuotationSchema = z
 
 export const updateQuotationStatusSchema = z
   .object({
-    status: z.enum(["PENDING", "APPROVED", "REJECTED"]),
+    status: z.enum(["APPROVED", "REJECTED"]),
   })
   .strict();
