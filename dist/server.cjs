@@ -5330,9 +5330,12 @@ var fetchWithRetry = async (url, init, attempts = 3) => {
       }
     }
   }
-  const cause = lastError?.cause?.code;
+  const cause = lastError;
+  const errorCode = cause?.cause?.code ?? cause?.code;
+  const host = new URL(url).hostname;
   throw new Error(
-    `Could not reach the SSLCommerz server${cause ? ` (${cause})` : ""}`
+    `Could not reach SSLCommerz at ${host}${errorCode ? ` (${errorCode})` : ""}`,
+    { cause: lastError }
   );
 };
 var createSslCommerzSession = async (payload) => {

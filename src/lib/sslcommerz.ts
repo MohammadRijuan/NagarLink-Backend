@@ -39,9 +39,15 @@ const fetchWithRetry = async (
     }
   }
 
-  const cause = (lastError as { cause?: { code?: string } })?.cause?.code;
+  const cause = lastError as { cause?: { code?: string }; code?: string };
+  const errorCode = cause?.cause?.code ?? cause?.code;
+  const host = new URL(url).hostname;
+
+  // Keep the original fetch error attached so Vercel logs include its cause
+  // (for example UND_ERR_CONNECT_TIMEOUT or a DNS error).
   throw new Error(
-    `Could not reach the SSLCommerz server${cause ? ` (${cause})` : ""}`,
+    `Could not reach SSLCommerz at ${host}${errorCode ? ` (${errorCode})` : ""}`,
+    { cause: lastError },
   );
 };
 
