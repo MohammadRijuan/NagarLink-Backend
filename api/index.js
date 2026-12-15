@@ -5514,13 +5514,21 @@ var createPaymentService = async (payload, user) => {
       data: {
         status: PaymentStatus.FAILED,
         gatewayResponse: {
-          error: "SSLCommerz session creation failed"
+          error: "SSLCommerz session creation failed",
+          reason: error instanceof Error ? error.message : String(error)
         }
       }
     });
+    const reason = error instanceof Error ? error.message : String(error);
+    if (reason === "SSLCommerz configuration is missing") {
+      throw new AppError(
+        import_http_status28.default.INTERNAL_SERVER_ERROR,
+        "Payment gateway is not configured on the server (set SSLCOMMERZ_STORE_ID, SSLCOMMERZ_STORE_PASSWORD and SSLCOMMERZ_BASE_URL)"
+      );
+    }
     throw new AppError(
       import_http_status28.default.BAD_GATEWAY,
-      "Unable to connect to SSLCommerz"
+      `Unable to connect to SSLCommerz: ${reason}`
     );
   }
   const gatewayUrl = session.GatewayPageURL;

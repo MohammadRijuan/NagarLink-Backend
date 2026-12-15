@@ -227,13 +227,23 @@ const createPaymentService = async (
         status: PaymentStatus.FAILED,
         gatewayResponse: {
           error: "SSLCommerz session creation failed",
+          reason: error instanceof Error ? error.message : String(error),
         },
       },
     });
 
+    const reason = error instanceof Error ? error.message : String(error);
+
+    if (reason === "SSLCommerz configuration is missing") {
+      throw new AppError(
+        httpStatus.INTERNAL_SERVER_ERROR,
+        "Payment gateway is not configured on the server (set SSLCOMMERZ_STORE_ID, SSLCOMMERZ_STORE_PASSWORD and SSLCOMMERZ_BASE_URL)",
+      );
+    }
+
     throw new AppError(
       httpStatus.BAD_GATEWAY,
-      "Unable to connect to SSLCommerz",
+      `Unable to connect to SSLCommerz: ${reason}`,
     );
   }
 
