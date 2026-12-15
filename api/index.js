@@ -5322,37 +5322,117 @@ var import_http_status28 = __toESM(require("http-status"));
 var import_crypto2 = require("crypto");
 
 // src/lib/sslcommerz.ts
-var getBaseUrl = () => {
-  if (!config_default.ssl_base_url || !config_default.ssl_store_id || !config_default.ssl_store_password) {
+var SANDBOX_BASE_URL = "https://sandbox.sslcommerz.com";
+var LIVE_BASE_URL = "https://securepay.sslcommerz.com";
+var REQUEST_TIMEOUT_MS = 1e4;
+var MAX_ATTEMPTS = 2;
+var transientNetworkCodes = /* @__PURE__ */ new Set([
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EAI_AGAIN"
+]);
+var getErrorCode = (error) => {
+  if (!(error instanceof Error)) return void 0;
+  const withCode = error;
+  if (typeof withCode.code === "string") return withCode.code;
+  if (withCode.name === "TimeoutError" || withCode.name === "AbortError") {
+    return "REQUEST_TIMEOUT";
+  }
+  return getErrorCode(withCode.cause);
+};
+var isTransientNetworkError = (error) => {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "TimeoutError" || error.name === "AbortError") return true;
+  const withCode = error;
+  return typeof withCode.code === "string" && transientNetworkCodes.has(withCode.code) || isTransientNetworkError(withCode.cause);
+};
+var getSslCommerzBaseUrl = () => {
+  if (!config_default.ssl_base_url?.trim() || !config_default.ssl_store_id?.trim() || !config_default.ssl_store_password?.trim()) {
     throw new Error("SSLCommerz configuration is missing");
   }
-  return config_default.ssl_base_url.replace(/\/+$/, "");
+  const expectedUrl = config_default.ssl_is_live ? LIVE_BASE_URL : SANDBOX_BASE_URL;
+  let configuredUrl;
+  try {
+    configuredUrl = new URL(config_default.ssl_base_url.trim());
+  } catch {
+    throw new Error("SSLCommerz base URL is invalid");
+  }
+  const expected = new URL(expectedUrl);
+  if (configuredUrl.protocol !== "https:" || configuredUrl.origin !== expected.origin || configuredUrl.pathname !== "/" || configuredUrl.search || configuredUrl.hash || configuredUrl.username || configuredUrl.password) {
+    throw new Error("SSLCommerz base URL does not match the configured mode");
+  }
+  return expectedUrl;
 };
-var fetchWithRetry = async (url, init, attempts = 3) => {
+var assertSslCommerzConfiguration = () => {
+  getSslCommerzBaseUrl();
+};
+var isSslCommerzGatewayUrl = (value) => {
+  if (typeof value !== "string") return false;
+  try {
+    const gatewayUrl = new URL(value);
+    return gatewayUrl.protocol === "https:" && gatewayUrl.origin === new URL(getSslCommerzBaseUrl()).origin && !gatewayUrl.username && !gatewayUrl.password;
+  } catch {
+    return false;
+  }
+};
+var fetchWithRetry = async (url, init) => {
+  const host = new URL(url).hostname;
   let lastError;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     try {
-      return await fetch(url, { ...init, signal: AbortSignal.timeout(8e3) });
+      const response = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      });
+      const canRetryResponse = response.status === 429 || response.status >= 500;
+      if (canRetryResponse && attempt < MAX_ATTEMPTS) {
+        await response.body?.cancel().catch(() => void 0);
+        await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
+        continue;
+      }
+      return response;
     } catch (error) {
       lastError = error;
-      if (attempt < attempts) {
-        await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+      if (attempt >= MAX_ATTEMPTS || !isTransientNetworkError(error)) {
+        const code2 = getErrorCode(error);
+        throw new Error(
+          `Could not reach SSLCommerz at ${host}${code2 ? ` (${code2})` : ""}`,
+          { cause: error }
+        );
       }
+      await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
     }
   }
-  const cause = lastError;
-  const errorCode = cause?.cause?.code ?? cause?.code;
-  const host = new URL(url).hostname;
+  const code = getErrorCode(lastError);
   throw new Error(
-    `Could not reach SSLCommerz at ${host}${errorCode ? ` (${errorCode})` : ""}`,
+    `Could not reach SSLCommerz at ${host}${code ? ` (${code})` : ""}`,
     { cause: lastError }
   );
 };
+var readGatewayJson = async (response, action) => {
+  if (!response.ok) {
+    throw new Error(`SSLCommerz ${action} returned HTTP ${response.status}`);
+  }
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(`SSLCommerz ${action} returned invalid JSON`);
+  }
+  if (typeof result !== "object" || result === null || Array.isArray(result)) {
+    throw new Error(`SSLCommerz ${action} returned an invalid response`);
+  }
+  return result;
+};
 var createSslCommerzSession = async (payload) => {
-  const baseUrl = getBaseUrl();
+  const baseUrl = getSslCommerzBaseUrl();
   const formData = new URLSearchParams({
-    store_id: config_default.ssl_store_id,
-    store_passwd: config_default.ssl_store_password,
+    store_id: config_default.ssl_store_id.trim(),
+    store_passwd: config_default.ssl_store_password.trim(),
     ...payload
   });
   const response = await fetchWithRetry(`${baseUrl}/gwprocess/v4/api.php`, {
@@ -5362,17 +5442,14 @@ var createSslCommerzSession = async (payload) => {
     },
     body: formData
   });
-  if (!response.ok) {
-    throw new Error("Failed to connect to SSLCommerz");
-  }
-  return await response.json();
+  return readGatewayJson(response, "session creation");
 };
 var validateSslCommerzPayment = async (valId) => {
-  const baseUrl = getBaseUrl();
+  const baseUrl = getSslCommerzBaseUrl();
   const params = new URLSearchParams({
     val_id: valId,
-    store_id: config_default.ssl_store_id,
-    store_passwd: config_default.ssl_store_password,
+    store_id: config_default.ssl_store_id.trim(),
+    store_passwd: config_default.ssl_store_password.trim(),
     format: "json"
   });
   const response = await fetchWithRetry(
@@ -5384,18 +5461,94 @@ var validateSslCommerzPayment = async (valId) => {
       }
     }
   );
-  if (!response.ok) {
-    throw new Error("Failed to validate SSLCommerz transaction");
-  }
-  return await response.json();
+  return readGatewayJson(response, "transaction validation");
+};
+var querySslCommerzTransaction = async (tranId) => {
+  const baseUrl = getSslCommerzBaseUrl();
+  const params = new URLSearchParams({
+    tran_id: tranId,
+    store_id: config_default.ssl_store_id.trim(),
+    store_passwd: config_default.ssl_store_password.trim(),
+    format: "json"
+  });
+  const response = await fetchWithRetry(
+    `${baseUrl}/validator/api/merchantTransIDvalidationAPI.php?${params.toString()}`,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json"
+      }
+    }
+  );
+  return await readGatewayJson(
+    response,
+    "transaction status query"
+  );
 };
 
 // src/modules/payment/payment.service.ts
 var PENDING_EXPIRY_MS = 30 * 60 * 1e3;
+var getConfiguredUrl = (base, path3, name) => {
+  if (!base?.trim()) {
+    throw new Error(`${name} is not configured`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(base.trim());
+  } catch {
+    throw new Error(`${name} is invalid`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:" || config_default.node_env === "production" && parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    throw new Error(`${name} must be a valid HTTPS URL in production`);
+  }
+  return new URL(path3, parsed.origin).toString();
+};
+var getPaymentCallbackUrls = () => {
+  const urls = {
+    success: getConfiguredUrl(
+      config_default.app_url,
+      "/api/v1/payments/success",
+      "APP_URL"
+    ),
+    failure: getConfiguredUrl(
+      config_default.app_url,
+      "/api/v1/payments/failure",
+      "APP_URL"
+    ),
+    cancel: getConfiguredUrl(
+      config_default.app_url,
+      "/api/v1/payments/cancel",
+      "APP_URL"
+    ),
+    ipn: getConfiguredUrl(
+      config_default.app_url,
+      "/api/v1/payments/ipn",
+      "APP_URL"
+    )
+  };
+  if (Object.values(urls).some((url) => url.length > 255)) {
+    throw new Error("Payment callback URL exceeds SSLCommerz's 255 character limit");
+  }
+  return urls;
+};
+var getFrontendPaymentUrl = (path3) => getConfiguredUrl(config_default.frontend_url, path3, "FRONTEND_URL");
+var calculateAdvanceAmount = (fee) => new prismaNamespace_exports.Decimal(String(fee)).mul(15).div(100).toDecimalPlaces(2);
 var isPrismaUniqueError = (error) => {
   return error instanceof prismaNamespace_exports.PrismaClientKnownRequestError && error.code === "P2002";
 };
+var isPrismaSerializationError = (error) => error instanceof prismaNamespace_exports.PrismaClientKnownRequestError && error.code === "P2034";
 var createPaymentService = async (payload, user) => {
+  let callbackUrls;
+  try {
+    assertSslCommerzConfiguration();
+    callbackUrls = getPaymentCallbackUrls();
+  } catch (error) {
+    console.error("[SSLCommerz] Payment configuration error:", error);
+    throw new AppError(
+      import_http_status28.default.INTERNAL_SERVER_ERROR,
+      "Payment gateway is not configured correctly on the server"
+    );
+  }
   const workRequest = await prisma.workRequest.findUnique({
     where: {
       id: payload.requestId
@@ -5422,18 +5575,6 @@ var createPaymentService = async (payload, user) => {
       "No accepted quotation found"
     );
   }
-  const paidPayment = await prisma.payment.findFirst({
-    where: {
-      requestId: payload.requestId,
-      status: PaymentStatus.PAID
-    }
-  });
-  if (paidPayment) {
-    throw new AppError(
-      import_http_status28.default.BAD_REQUEST,
-      "This work request has already been paid"
-    );
-  }
   const pendingPayment = await prisma.payment.findFirst({
     where: {
       requestId: payload.requestId,
@@ -5455,43 +5596,83 @@ var createPaymentService = async (payload, user) => {
         "A payment session is already active. Please try again later."
       );
     }
-    const expired = await prisma.payment.updateMany({
-      where: {
-        id: pendingPayment.id,
-        status: PaymentStatus.PENDING
-      },
-      data: {
-        status: PaymentStatus.FAILED
-      }
-    });
-    if (expired.count === 0) {
+    const gatewayStatus = await reconcilePaymentByTranId(
+      pendingPayment.merchantInvoiceNumber
+    );
+    if (gatewayStatus === "PAID") {
+      throw new AppError(
+        import_http_status28.default.BAD_REQUEST,
+        "This work request has already been paid"
+      );
+    }
+    if (gatewayStatus === "UNDER_REVIEW") {
       throw new AppError(
         import_http_status28.default.CONFLICT,
-        "Payment status has changed. Please try again."
+        "Your previous payment is under review. Please wait for verification."
+      );
+    }
+    if (gatewayStatus !== "FAILED" && gatewayStatus !== "CANCELLED") {
+      throw new AppError(
+        import_http_status28.default.CONFLICT,
+        "Your previous payment is still being reconciled. Please try again later."
       );
     }
   }
-  const amount = new prismaNamespace_exports.Decimal(
-    workRequest.selectedQuotation.proposedFee
-  ).mul(0.15).toDecimalPlaces(2);
-  if (amount.lessThan(10)) {
-    throw new AppError(
-      import_http_status28.default.BAD_REQUEST,
-      "Advance payment must be at least 10 BDT"
-    );
-  }
   const merchantInvoiceNumber = `NL-${(0, import_crypto2.randomUUID)()}`;
-  let payment;
+  let paymentContext;
   try {
-    payment = await prisma.payment.create({
-      data: {
-        requestId: payload.requestId,
-        amount,
-        merchantInvoiceNumber
+    paymentContext = await prisma.$transaction(async (tx) => {
+      const currentRequest = await tx.workRequest.findUnique({
+        where: { id: payload.requestId },
+        include: { selectedQuotation: true }
+      });
+      if (!currentRequest) {
+        throw new AppError(import_http_status28.default.NOT_FOUND, "Work request not found");
       }
-    });
+      if (currentRequest.citizenId !== user.userId) {
+        throw new AppError(import_http_status28.default.FORBIDDEN, "You are not allowed to pay");
+      }
+      if (!currentRequest.selectedQuotation || currentRequest.status !== WorkStatus.CITIZEN_ACCEPTED) {
+        throw new AppError(import_http_status28.default.CONFLICT, "Work request is no longer awaiting payment");
+      }
+      const paidPayment = await tx.payment.findFirst({
+        where: { requestId: payload.requestId, status: PaymentStatus.PAID }
+      });
+      if (paidPayment) {
+        throw new AppError(
+          import_http_status28.default.BAD_REQUEST,
+          "This work request has already been paid"
+        );
+      }
+      const activePayment = await tx.payment.findFirst({
+        where: { requestId: payload.requestId, status: PaymentStatus.PENDING }
+      });
+      if (activePayment) {
+        throw new AppError(
+          import_http_status28.default.CONFLICT,
+          "A payment session is already active. Please try again later."
+        );
+      }
+      const amount2 = calculateAdvanceAmount(
+        currentRequest.selectedQuotation.proposedFee
+      );
+      if (amount2.lessThan(10)) {
+        throw new AppError(
+          import_http_status28.default.BAD_REQUEST,
+          "Advance payment must be at least 10 BDT"
+        );
+      }
+      const payment2 = await tx.payment.create({
+        data: {
+          requestId: payload.requestId,
+          amount: amount2,
+          merchantInvoiceNumber
+        }
+      });
+      return { payment: payment2, amount: amount2, workRequest: currentRequest };
+    }, { isolationLevel: "Serializable" });
   } catch (error) {
-    if (isPrismaUniqueError(error)) {
+    if (isPrismaUniqueError(error) || isPrismaSerializationError(error)) {
       throw new AppError(
         import_http_status28.default.CONFLICT,
         "A payment is already pending or completed for this work request"
@@ -5499,26 +5680,27 @@ var createPaymentService = async (payload, user) => {
     }
     throw error;
   }
+  const { payment, amount, workRequest: currentWorkRequest } = paymentContext;
   let session;
   try {
     session = await createSslCommerzSession({
       total_amount: amount.toFixed(2),
       currency: "BDT",
       tran_id: merchantInvoiceNumber,
-      success_url: `${config_default.app_url}/api/v1/payments/success`,
-      fail_url: `${config_default.app_url}/api/v1/payments/failure`,
-      cancel_url: `${config_default.app_url}/api/v1/payments/cancel`,
-      ipn_url: `${config_default.app_url}/api/v1/payments/ipn`,
-      product_name: workRequest.title,
+      success_url: callbackUrls.success,
+      fail_url: callbackUrls.failure,
+      cancel_url: callbackUrls.cancel,
+      ipn_url: callbackUrls.ipn,
+      product_name: currentWorkRequest.title,
       product_category: "Service",
       product_profile: "general",
       cus_name: user.name,
       cus_email: user.email,
-      cus_add1: workRequest.address,
-      cus_city: workRequest.city,
-      cus_postcode: workRequest.postalCode,
+      cus_add1: currentWorkRequest.address,
+      cus_city: currentWorkRequest.city,
+      cus_postcode: currentWorkRequest.postalCode,
       cus_country: "Bangladesh",
-      cus_phone: workRequest.phone,
+      cus_phone: currentWorkRequest.phone,
       shipping_method: "NO"
     });
   } catch (error) {
@@ -5552,7 +5734,7 @@ var createPaymentService = async (payload, user) => {
     );
   }
   const gatewayUrl = session.GatewayPageURL;
-  if (session.status !== "SUCCESS" || !gatewayUrl) {
+  if (String(session.status).toUpperCase() !== "SUCCESS" || !isSslCommerzGatewayUrl(gatewayUrl)) {
     await prisma.payment.updateMany({
       where: {
         id: payment.id,
@@ -5565,7 +5747,7 @@ var createPaymentService = async (payload, user) => {
     });
     throw new AppError(
       import_http_status28.default.BAD_GATEWAY,
-      session.failedreason || "Unable to initiate SSLCommerz payment"
+      typeof session.failedreason === "string" && session.failedreason || "Unable to initiate SSLCommerz payment"
     );
   }
   try {
@@ -5655,7 +5837,7 @@ var verifyAndCompletePayment = async (data) => {
     String(validation.status).toUpperCase()
   );
   const validTranId = validation.tran_id === tranId;
-  const validValId = !validation.val_id || validation.val_id === valId;
+  const validValId = validation.val_id === valId;
   const validCurrency = String(validation.currency).toUpperCase() === payment.currency.toUpperCase();
   let validAmount = false;
   try {
@@ -5665,7 +5847,6 @@ var verifyAndCompletePayment = async (data) => {
   } catch {
     validAmount = false;
   }
-  const validStoreId = String(validation.store_id || "") === String(config_default.ssl_store_id);
   if (!config_default.ssl_is_live) {
     console.log("[SSLCommerz] Validation checks:", {
       tranId,
@@ -5674,12 +5855,11 @@ var verifyAndCompletePayment = async (data) => {
       validValId,
       validCurrency,
       validAmount,
-      validStoreId,
       risk_level: validation.risk_level,
       risk_title: validation.risk_title
     });
   }
-  if (!validStatus || !validTranId || !validValId || !validCurrency || !validAmount || !validStoreId) {
+  if (!validStatus || !validTranId || !validValId || !validCurrency || !validAmount) {
     throw new AppError(
       import_http_status28.default.BAD_REQUEST,
       "SSLCommerz transaction validation failed"
@@ -5842,90 +6022,158 @@ var paymentSuccessService = async (data) => {
     const result = await verifyAndCompletePayment(data);
     if (result.status === "UNDER_REVIEW") {
       return {
-        redirectUrl: `${config_default.frontend_url}/payment/under-review`
+        redirectUrl: getFrontendPaymentUrl("/payment/under-review")
       };
     }
     return {
-      redirectUrl: `${config_default.frontend_url}/payment/success`
+      redirectUrl: getFrontendPaymentUrl("/payment/success")
     };
   } catch (error) {
     console.error(
       "[SSLCommerz] Success callback failed:",
       error
     );
+    const statusCode = error instanceof AppError ? error.statusCode : 500;
     return {
-      redirectUrl: `${config_default.frontend_url}/payment/failed`
+      redirectUrl: getFrontendPaymentUrl(
+        statusCode >= 500 ? "/payment/under-review" : "/payment/failed"
+      )
     };
   }
 };
-var markPaymentFailed = async (data) => {
-  const tranId = String(data.tran_id || "");
+var reconcilePaymentByTranId = async (tranId) => {
   if (!tranId) {
-    throw new AppError(
-      import_http_status28.default.BAD_REQUEST,
-      "Transaction ID is missing"
-    );
+    throw new AppError(import_http_status28.default.BAD_REQUEST, "Transaction ID is missing");
   }
   const payment = await prisma.payment.findUnique({
-    where: {
-      merchantInvoiceNumber: tranId
-    }
+    where: { merchantInvoiceNumber: tranId }
   });
   if (!payment) {
+    throw new AppError(import_http_status28.default.NOT_FOUND, "Payment not found");
+  }
+  if (payment.status === PaymentStatus.PAID) return "PAID";
+  if (payment.status !== PaymentStatus.PENDING) return payment.status;
+  const query = await querySslCommerzTransaction(tranId);
+  if (query.APIConnect !== "DONE" || !Array.isArray(query.element)) {
     throw new AppError(
-      import_http_status28.default.NOT_FOUND,
-      "Payment not found"
+      import_http_status28.default.BAD_GATEWAY,
+      "Unable to verify payment status with SSLCommerz"
     );
   }
-  await prisma.payment.updateMany({
-    where: {
-      id: payment.id,
-      status: PaymentStatus.PENDING
-    },
-    data: {
-      status: PaymentStatus.FAILED,
-      gatewayResponse: data
+  const transaction = query.element.find(
+    (entry) => entry.tran_id === tranId
+  );
+  if (!transaction) {
+    throw new AppError(
+      import_http_status28.default.BAD_GATEWAY,
+      "SSLCommerz did not return the requested transaction"
+    );
+  }
+  let amountMatches = false;
+  try {
+    amountMatches = transaction.amount !== void 0 && new prismaNamespace_exports.Decimal(String(transaction.amount)).equals(payment.amount);
+  } catch {
+    amountMatches = false;
+  }
+  const transactionCurrency = String(
+    transaction.currency_type || transaction.currency || ""
+  ).toUpperCase();
+  if (!amountMatches || transactionCurrency !== payment.currency.toUpperCase()) {
+    throw new AppError(
+      import_http_status28.default.BAD_GATEWAY,
+      "SSLCommerz transaction amount or currency did not match"
+    );
+  }
+  const status = String(transaction.status || "").toUpperCase();
+  if (status === "VALID" || status === "VALIDATED") {
+    const valId = String(transaction.val_id || "");
+    if (!valId) {
+      throw new AppError(
+        import_http_status28.default.BAD_GATEWAY,
+        "SSLCommerz did not return a validation ID"
+      );
     }
-  });
+    const result = await verifyAndCompletePayment({ tran_id: tranId, val_id: valId });
+    return result.status;
+  }
+  if (status === "FAILED" || status === "CANCELLED") {
+    const updated = await prisma.payment.updateMany({
+      where: { id: payment.id, status: PaymentStatus.PENDING },
+      data: {
+        status: PaymentStatus.FAILED,
+        gatewayResponse: { status, tran_id: tranId }
+      }
+    });
+    if (updated.count === 0) {
+      const latestPayment = await prisma.payment.findUnique({
+        where: { id: payment.id }
+      });
+      return latestPayment?.status ?? PaymentStatus.PENDING;
+    }
+    return status;
+  }
+  if (status === "PENDING") return "PENDING";
+  throw new AppError(
+    import_http_status28.default.BAD_GATEWAY,
+    "SSLCommerz returned an unrecognized transaction status"
+  );
 };
 var paymentFailureService = async (data) => {
+  let status;
+  let reconciliationFailed = false;
   try {
-    await markPaymentFailed(data);
+    status = await reconcilePaymentByTranId(String(data.tran_id || ""));
   } catch (error) {
+    reconciliationFailed = true;
     console.error(
       "[SSLCommerz] Failure callback error:",
       error
     );
   }
+  if (status === "PAID") {
+    return { redirectUrl: getFrontendPaymentUrl("/payment/success") };
+  }
+  if (status === "UNDER_REVIEW") {
+    return { redirectUrl: getFrontendPaymentUrl("/payment/under-review") };
+  }
+  if (reconciliationFailed) {
+    return { redirectUrl: getFrontendPaymentUrl("/payment/under-review") };
+  }
   return {
-    redirectUrl: `${config_default.frontend_url}/payment/failed`
+    redirectUrl: getFrontendPaymentUrl("/payment/failed")
   };
 };
 var paymentCancelService = async (data) => {
+  let status;
+  let reconciliationFailed = false;
   try {
-    await markPaymentFailed(data);
+    status = await reconcilePaymentByTranId(String(data.tran_id || ""));
   } catch (error) {
+    reconciliationFailed = true;
     console.error(
       "[SSLCommerz] Cancel callback error:",
       error
     );
   }
+  if (status === "PAID") {
+    return { redirectUrl: getFrontendPaymentUrl("/payment/success") };
+  }
+  if (status === "UNDER_REVIEW") {
+    return { redirectUrl: getFrontendPaymentUrl("/payment/under-review") };
+  }
+  if (reconciliationFailed) {
+    return { redirectUrl: getFrontendPaymentUrl("/payment/under-review") };
+  }
   return {
-    redirectUrl: `${config_default.frontend_url}/payment/cancelled`
+    redirectUrl: getFrontendPaymentUrl("/payment/cancelled")
   };
 };
 var paymentIpnService = async (data) => {
-  const status = String(data.status || "").toUpperCase();
-  if (!["VALID", "VALIDATED"].includes(status) || !data.val_id) {
-    return;
-  }
   try {
-    await verifyAndCompletePayment(data);
+    return await reconcilePaymentByTranId(String(data.tran_id || ""));
   } catch (error) {
-    console.error(
-      "[SSLCommerz] IPN processing failed:",
-      error
-    );
+    console.error("[SSLCommerz] IPN processing failed:", error);
+    throw error;
   }
 };
 var approveReviewedPaymentService = async (paymentId) => {
@@ -6024,8 +6272,15 @@ var getPaymentByIdService = async (id, user) => {
     where: {
       id
     },
+    omit: {
+      gatewayResponse: true
+    },
     include: {
-      sslcommerzPayment: true,
+      sslcommerzPayment: {
+        omit: {
+          gatewayResponse: true
+        }
+      },
       request: {
         omit: {
           phone: true

@@ -179,13 +179,18 @@ CLOUDINARY_CLOUD_NAME=""
 CLOUDINARY_API_KEY=""
 CLOUDINARY_API_SECRET=""
 
-SSL_STORE_ID=""
-SSL_STORE_PASSWORD=""
-SSL_BASE_URL="https://sandbox.sslcommerz.com"
+SSLCOMMERZ_STORE_ID=""
+SSLCOMMERZ_STORE_PASSWORD=""
+SSLCOMMERZ_BASE_URL="https://sandbox.sslcommerz.com"
 SSL_IS_LIVE="false"
 ```
 
-Use the exact variable names required by your config; never commit real secrets.
+Use sandbox credentials with the sandbox URL and `SSL_IS_LIVE=false`. For live
+processing, use live credentials with `https://securepay.sslcommerz.com` and
+`SSL_IS_LIVE=true`. The backend rejects a URL that does not match the selected
+mode. Never commit real secrets. For local checkout testing, use a public HTTPS
+tunnel for `APP_URL` if SSLCommerz must reach the IPN callback; `localhost` is
+only reachable from the developer's own computer.
 
 ### Prisma
 
