@@ -507,6 +507,7 @@ const selectQuotationService = async (
       },
       data: {
         selectedQuotationId: quotation.id,
+        approvedFee: quotation.proposedFee,
         status: WorkStatus.CITIZEN_ACCEPTED,
       },
     });

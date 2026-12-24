@@ -3432,11 +3432,12 @@ var omitPhoneAndPassword = (user) => {
   return userWithoutSensitiveFields;
 };
 var projectAssignmentContacts = (assignment, viewer) => {
-  const isPaid = assignment.request.payments.some(
-    (payment) => payment.status === PaymentStatus.PAID
-  );
+  const isManagerOrAdmin = viewer.role === Role.MANAGER || viewer.role === Role.ADMIN;
   const isAssignedCitizen = viewer.role === Role.CITIZEN && assignment.citizenId === viewer.userId;
   const isAssignedStaff = viewer.role === Role.STAFF && assignment.staffId === viewer.userId;
+  const canSeeStaffPhone = isManagerOrAdmin || isAssignedCitizen;
+  const canSeeCitizenPhone = isManagerOrAdmin || isAssignedStaff;
+  const canSeeRequestPhone = isManagerOrAdmin || isAssignedStaff;
   const {
     phone: staffPhone,
     ...staffWithoutPhone
@@ -3454,15 +3455,15 @@ var projectAssignmentContacts = (assignment, viewer) => {
     ...assignment,
     staff: {
       ...staffWithoutPhone,
-      ...isPaid && isAssignedCitizen ? { phone: staffPhone } : {}
+      ...canSeeStaffPhone ? { phone: staffPhone } : {}
     },
     citizen: {
       ...citizenWithoutPhone,
-      ...isPaid && isAssignedStaff ? { phone: citizenPhone } : {}
+      ...canSeeCitizenPhone ? { phone: citizenPhone } : {}
     },
     request: {
       ...requestWithoutSensitiveData,
-      ...isPaid && isAssignedStaff ? { phone: requestPhone } : {}
+      ...canSeeRequestPhone ? { phone: requestPhone } : {}
     }
   };
 };
@@ -3887,6 +3888,7 @@ var selectQuotationService = async (payload, user) => {
       },
       data: {
         selectedQuotationId: quotation.id,
+        approvedFee: quotation.proposedFee,
         status: WorkStatus.CITIZEN_ACCEPTED
       }
     });

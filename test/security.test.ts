@@ -154,13 +154,13 @@ test("auth policy applies the current database role and preserves valid access",
   );
 });
 
-test("assignment phone projections require verified payment and assigned role", () => {
+test("assignment phone projections show participant contacts and manager/admin contacts", () => {
   const unpaid = assignment(false);
   const citizenBeforePayment = projectAssignmentContacts(
     unpaid,
     viewer("citizen-1", Role.CITIZEN),
   );
-  assert.equal("phone" in citizenBeforePayment.staff, false);
+  assert.equal(citizenBeforePayment.staff.phone, "staff-phone");
   assert.equal("phone" in citizenBeforePayment.citizen, false);
   assert.equal("phone" in citizenBeforePayment.request, false);
 
@@ -185,9 +185,17 @@ test("assignment phone projections require verified payment and assigned role", 
     paid,
     viewer("manager-1", Role.MANAGER),
   );
-  assert.equal("phone" in unrelatedManager.staff, false);
-  assert.equal("phone" in unrelatedManager.citizen, false);
-  assert.equal("phone" in unrelatedManager.request, false);
+  assert.equal(unrelatedManager.staff.phone, "staff-phone");
+  assert.equal(unrelatedManager.citizen.phone, "citizen-phone");
+  assert.equal(unrelatedManager.request.phone, "request-phone");
+
+  const unrelatedAdmin = projectAssignmentContacts(
+    paid,
+    viewer("admin-1", Role.ADMIN),
+  );
+  assert.equal(unrelatedAdmin.staff.phone, "staff-phone");
+  assert.equal(unrelatedAdmin.citizen.phone, "citizen-phone");
+  assert.equal(unrelatedAdmin.request.phone, "request-phone");
 });
 
 test("quotation details and selection never disclose staff phone", () => {
