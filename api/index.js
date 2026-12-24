@@ -6777,7 +6777,17 @@ var uploadToCloudinary = async (file) => {
       },
       (error, result) => {
         if (error || !result) {
-          return reject(error || new Error("Cloudinary upload failed"));
+          const uploadError = error || new Error("Cloudinary upload returned no result");
+          console.error("Work attachment Cloudinary upload failed", {
+            message: uploadError.message,
+            httpCode: typeof error === "object" && error !== null && "http_code" in error ? error.http_code : void 0
+          });
+          return reject(
+            new AppError(
+              import_http_status32.default.BAD_GATEWAY,
+              "File storage service could not accept the upload"
+            )
+          );
         }
         resolve({
           secure_url: result.secure_url,

@@ -26,7 +26,21 @@ const uploadToCloudinary = async (file: Express.Multer.File) => {
       },
       (error, result) => {
         if (error || !result) {
-          return reject(error || new Error("Cloudinary upload failed"));
+          const uploadError =
+            error || new Error("Cloudinary upload returned no result");
+          console.error("Work attachment Cloudinary upload failed", {
+            message: uploadError.message,
+            httpCode:
+              typeof error === "object" && error !== null && "http_code" in error
+                ? error.http_code
+                : undefined,
+          });
+          return reject(
+            new AppError(
+              httpStatus.BAD_GATEWAY,
+              "File storage service could not accept the upload",
+            ),
+          );
         }
 
         resolve({
