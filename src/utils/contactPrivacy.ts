@@ -46,12 +46,14 @@ export const omitPhoneAndPassword = <
 };
 
 type AssignmentWithContacts = {
+  amount: unknown;
   staff: PhoneUser;
   citizen: PhoneUser;
   staffId: string;
   citizenId: string;
   request: {
     phone: string;
+    approvedFee: unknown | null;
     payments: { status: PaymentStatus }[];
   };
 };
@@ -98,6 +100,7 @@ export const projectAssignmentContacts = <T extends AssignmentWithContacts>(
     },
     request: {
       ...requestWithoutSensitiveData,
+      approvedFee: assignment.request.approvedFee ?? assignment.amount,
       ...(canSeeRequestPhone ? { phone: requestPhone } : {}),
     },
   };

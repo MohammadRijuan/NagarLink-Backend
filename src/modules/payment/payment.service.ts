@@ -656,6 +656,7 @@ const verifyAndCompletePayment = async (
         selectedQuotationId: selectedQuotation.id,
       },
       data: {
+        approvedFee: selectedQuotation.proposedFee,
         status: WorkStatus.ADVANCE_PAID,
       },
     });
@@ -1034,6 +1035,7 @@ const approveReviewedPaymentService = async (
         selectedQuotationId: quotation.id,
       },
       data: {
+        approvedFee: quotation.proposedFee,
         status: WorkStatus.ADVANCE_PAID,
       },
     });

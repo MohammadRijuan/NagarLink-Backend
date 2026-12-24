@@ -79,6 +79,7 @@ function replaceMethod(
 
 const assignment = (paid: boolean) => ({
   id: "assignment-1",
+  amount: "2200",
   staffId: "staff-1",
   citizenId: "citizen-1",
   staff: { id: "staff-1", name: "Assigned Staff", phone: "staff-phone" },
@@ -90,6 +91,7 @@ const assignment = (paid: boolean) => ({
   request: {
     id: "request-1",
     phone: "request-phone",
+    approvedFee: null,
     payments: paid ? [{ status: PaymentStatus.PAID }] : [],
   },
 });
@@ -161,6 +163,7 @@ test("assignment phone projections show participant contacts and manager/admin c
     viewer("citizen-1", Role.CITIZEN),
   );
   assert.equal(citizenBeforePayment.staff.phone, "staff-phone");
+  assert.equal(citizenBeforePayment.request.approvedFee, "2200");
   assert.equal("phone" in citizenBeforePayment.citizen, false);
   assert.equal("phone" in citizenBeforePayment.request, false);
 

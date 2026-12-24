@@ -3453,6 +3453,7 @@ var projectAssignmentContacts = (assignment, viewer) => {
     },
     request: {
       ...requestWithoutSensitiveData,
+      approvedFee: assignment.request.approvedFee ?? assignment.amount,
       ...canSeeRequestPhone ? { phone: requestPhone } : {}
     }
   };
@@ -5942,6 +5943,7 @@ var verifyAndCompletePayment = async (data) => {
         selectedQuotationId: selectedQuotation.id
       },
       data: {
+        approvedFee: selectedQuotation.proposedFee,
         status: WorkStatus.ADVANCE_PAID
       }
     });
@@ -6231,6 +6233,7 @@ var approveReviewedPaymentService = async (paymentId) => {
         selectedQuotationId: quotation.id
       },
       data: {
+        approvedFee: quotation.proposedFee,
         status: WorkStatus.ADVANCE_PAID
       }
     });
