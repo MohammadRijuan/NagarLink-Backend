@@ -1476,35 +1476,44 @@ var globalHandleError = async (err, _req, res, _next) => {
   }
   let statusCode = import_http_status8.default.INTERNAL_SERVER_ERROR;
   let errorMessage = err.message || "Internal server error";
+  let exposeMessageInProduction = false;
   const errorName = err.name || "Internal Server error";
   if (err instanceof prismaNamespace_exports.PrismaClientValidationError) {
     statusCode = import_http_status8.default.BAD_REQUEST;
     errorMessage = "You have provided incorrect field type or missing fields";
+    exposeMessageInProduction = true;
   } else if (err instanceof prismaNamespace_exports.PrismaClientKnownRequestError) {
     if (err.code === "P2002") {
       statusCode = import_http_status8.default.BAD_REQUEST;
       errorMessage = "Duplicate Key Error";
+      exposeMessageInProduction = true;
     } else if (err.code === "P2023") {
       statusCode = import_http_status8.default.BAD_REQUEST;
       errorMessage = "foreign Key Error";
+      exposeMessageInProduction = true;
     } else if (err.code === "P2025") {
       statusCode = import_http_status8.default.BAD_REQUEST;
       errorMessage = "An operation failed because it depends on one or more records that were required but not found.";
+      exposeMessageInProduction = true;
     }
   } else if (err instanceof prismaNamespace_exports.PrismaClientInitializationError) {
     if (err.errorCode === "P1000") {
       statusCode = import_http_status8.default.UNAUTHORIZED;
       errorMessage = "Authentication error... please check your credentials";
+      exposeMessageInProduction = true;
     } else if (err.errorCode === "P1001") {
       statusCode = import_http_status8.default.BAD_REQUEST;
       errorMessage = "Can't reach database server";
+      exposeMessageInProduction = true;
     }
   } else if (err instanceof prismaNamespace_exports.PrismaClientUnknownRequestError) {
     statusCode = import_http_status8.default.INTERNAL_SERVER_ERROR;
     errorMessage = "Error occurred during query execution";
+    exposeMessageInProduction = true;
   } else if (err instanceof AppError) {
     errorMessage = err.message;
     statusCode = err.statusCode;
+    exposeMessageInProduction = true;
   } else if (err instanceof Error) {
     errorMessage = err.message;
   }
@@ -1512,7 +1521,7 @@ var globalHandleError = async (err, _req, res, _next) => {
     success: false,
     statusCode: statusCode || import_http_status8.default.INTERNAL_SERVER_ERROR,
     name: config_default.node_env === "development" ? errorName : "Internal Server Error",
-    message: config_default.node_env === "development" ? errorMessage : "Internal Server Error",
+    message: config_default.node_env === "development" || exposeMessageInProduction ? errorMessage : "Internal Server Error",
     error: config_default.node_env === "development" ? err : void 0,
     stack: config_default.node_env === "development" ? err.stack : void 0
   });
