@@ -2,6 +2,7 @@ import {
   PaymentStatus,
   Role,
 } from "../../generated/prisma/enums";
+import { Prisma } from "../../generated/prisma/client";
 import type { RequestUser } from "../middlewares/checkAuth";
 
 type PhoneUser = {
@@ -47,6 +48,7 @@ export const omitPhoneAndPassword = <
 
 type AssignmentWithContacts = {
   amount: unknown;
+  advanceAmount: unknown;
   staff: PhoneUser;
   citizen: PhoneUser;
   staffId: string;
@@ -90,6 +92,10 @@ export const projectAssignmentContacts = <T extends AssignmentWithContacts>(
 
   return {
     ...assignment,
+    advanceFee: new Prisma.Decimal(String(assignment.advanceAmount)),
+    remainingFee: new Prisma.Decimal(String(assignment.amount)).minus(
+      new Prisma.Decimal(String(assignment.advanceAmount)),
+    ),
     staff: {
       ...staffWithoutPhone,
       ...(canSeeStaffPhone ? { phone: staffPhone } : {}),

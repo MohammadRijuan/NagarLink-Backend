@@ -3453,6 +3453,10 @@ var projectAssignmentContacts = (assignment, viewer) => {
   } = assignment.request;
   return {
     ...assignment,
+    advanceFee: new prismaNamespace_exports.Decimal(String(assignment.advanceAmount)),
+    remainingFee: new prismaNamespace_exports.Decimal(String(assignment.amount)).minus(
+      new prismaNamespace_exports.Decimal(String(assignment.advanceAmount))
+    ),
     staff: {
       ...staffWithoutPhone,
       ...canSeeStaffPhone ? { phone: staffPhone } : {}

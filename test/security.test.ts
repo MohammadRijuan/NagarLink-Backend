@@ -80,6 +80,7 @@ function replaceMethod(
 const assignment = (paid: boolean) => ({
   id: "assignment-1",
   amount: "2200",
+  advanceAmount: "330",
   staffId: "staff-1",
   citizenId: "citizen-1",
   staff: { id: "staff-1", name: "Assigned Staff", phone: "staff-phone" },
@@ -164,6 +165,8 @@ test("assignment phone projections show participant contacts and manager/admin c
   );
   assert.equal(citizenBeforePayment.staff.phone, "staff-phone");
   assert.equal(citizenBeforePayment.request.approvedFee, "2200");
+  assert.equal(citizenBeforePayment.advanceFee.toString(), "330");
+  assert.equal(citizenBeforePayment.remainingFee.toString(), "1870");
   assert.equal("phone" in citizenBeforePayment.citizen, false);
   assert.equal("phone" in citizenBeforePayment.request, false);
 
